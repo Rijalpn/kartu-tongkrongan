@@ -65,8 +65,6 @@
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
 	const hiddenCardCountAt = 5;
-	const avatarOptions = ['Ace', 'King', 'Queen', 'Jack'] as const;
-	const fallbackAvatar = avatarOptions[0];
 	const dealTargets = [
 		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
 		{ x: '34vw', y: '-18vh', rotate: '11deg' },
@@ -76,9 +74,12 @@
 
 	let screenMode = $state<ScreenMode>('auth');
 	let authMode = $state<AuthMode>('register');
+	let registerStep = $state<'credentials' | 'username'>('credentials');
+	let authEmail = $state('');
+	let authPassword = $state('');
+	let authConfirmPassword = $state('');
 	let authName = $state('');
 	let authError = $state('');
-	let selectedAvatar = $state<(typeof avatarOptions)[number]>(fallbackAvatar);
 	let profile = $state<UserProfile | null>(null);
 
 	let target = $state(initialTarget);
@@ -95,11 +96,11 @@
 	let friendSearch = $state('');
 	let friendNotice = $state('');
 	let friends = $state<Friend[]>([
-		{ username: 'Bima', avatar: 'King', title: 'Unranked', online: true }
+		{ username: 'Bima', avatar: avatarForName('Bima'), title: 'Unranked', online: true }
 	]);
 	let friendRequests = $state<FriendRequest[]>([
-		{ username: 'Dimas', avatar: 'Queen', title: 'Unranked', status: 'incoming' },
-		{ username: 'Raka', avatar: 'Jack', title: 'Request sent', status: 'sent' }
+		{ username: 'Dimas', avatar: avatarForName('Dimas'), title: 'Unranked', status: 'incoming' },
+		{ username: 'Raka', avatar: avatarForName('Raka'), title: 'Request sent', status: 'sent' }
 	]);
 
 	let activePlayer = $derived(getActivePlayer(game));
@@ -138,7 +139,7 @@
 			? game.players.map(
 					(playerItem, index): RoomPlayer => ({
 						name: playerItem.name,
-						avatar: avatarOptions[index] ?? fallbackAvatar,
+						avatar: avatarForName(playerItem.name, index),
 						title: playerItem.title,
 						status: playerItem.id === game.activePlayerId && !game.roundOver ? 'Ready' : 'Waiting',
 						score: playerItem.score
@@ -156,6 +157,65 @@
 	);
 
 	function submitAuth() {
+		authError = '';
+
+		if (authMode === 'login') {
+			submitLogin();
+			return;
+		}
+
+		if (registerStep === 'credentials') {
+			submitRegisterCredentials();
+			return;
+		}
+
+		submitUsername();
+	}
+
+	function submitRegisterCredentials() {
+		const email = authEmail.trim().toLowerCase();
+
+		if (!isValidEmail(email)) {
+			authError = 'Email belum valid.';
+			return;
+		}
+
+		if (authPassword.length < 6) {
+			authError = 'Password minimal 6 karakter.';
+			return;
+		}
+
+		if (authPassword !== authConfirmPassword) {
+			authError = 'Konfirmasi password belum sama.';
+			return;
+		}
+
+		registerStep = 'username';
+		authError = '';
+	}
+
+	function submitLogin() {
+		const email = authEmail.trim().toLowerCase();
+
+		if (!isValidEmail(email)) {
+			authError = 'Email belum valid.';
+			return;
+		}
+
+		if (authPassword.length < 6) {
+			authError = 'Password minimal 6 karakter.';
+			return;
+		}
+
+		const username =
+			email
+				.split('@')[0]
+				?.replace(/[^a-z0-9_]/gi, '')
+				.slice(0, 18) || 'Player';
+		setProfile(username);
+	}
+
+	function submitUsername() {
 		const username = authName.trim().replace(/\s+/g, ' ');
 
 		if (username.length < 3) {
@@ -163,9 +223,13 @@
 			return;
 		}
 
+		setProfile(username);
+	}
+
+	function setProfile(username: string) {
 		profile = {
 			username,
-			avatar: selectedAvatar,
+			avatar: avatarForName(username),
 			title: 'Unranked',
 			gamesPlayed: 0
 		};
@@ -173,10 +237,33 @@
 		screenMode = 'home';
 	}
 
+	function switchAuthMode(nextAuthMode: AuthMode) {
+		authMode = nextAuthMode;
+		authError = '';
+		registerStep = 'credentials';
+	}
+
+	function isValidEmail(email: string): boolean {
+		return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+	}
+
+	function avatarForName(name: string, index = 0): string {
+		const initials = name
+			.replace(/[^a-z0-9]/gi, '')
+			.slice(0, 2)
+			.toUpperCase();
+
+		return initials || `P${(index % 4) + 1}`;
+	}
+
 	function logout() {
 		profile = null;
 		authName = '';
+		authEmail = '';
+		authPassword = '';
+		authConfirmPassword = '';
 		authError = '';
+		registerStep = 'credentials';
 		currentRoom = null;
 		selectedCodes = [];
 		drawerMode = null;
@@ -237,7 +324,7 @@
 		const players: RoomPlayer[] = [
 			{
 				name: primaryName,
-				avatar: profile?.avatar ?? fallbackAvatar,
+				avatar: profile?.avatar ?? avatarForName(primaryName),
 				title: profile?.title ?? 'Unranked',
 				status: options.joinedName ? 'Ready' : 'Master',
 				score: 0
@@ -247,7 +334,7 @@
 		for (let index = players.length; index < options.playerCount; index += 1) {
 			players.push({
 				name: `Seat ${index + 1}`,
-				avatar: avatarOptions[index] ?? fallbackAvatar,
+				avatar: avatarForName(`Seat ${index + 1}`, index),
 				title: 'Waiting',
 				status: 'Waiting',
 				score: 0
@@ -340,7 +427,7 @@
 			...friendRequests,
 			{
 				username,
-				avatar: avatarOptions[friendRequests.length % avatarOptions.length],
+				avatar: avatarForName(username, friendRequests.length),
 				title: 'Request sent',
 				status: 'sent'
 			}
@@ -543,7 +630,13 @@
 				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
 				<div>
 					<p class="eyebrow">Clash Deck</p>
-					<h1>{authMode === 'register' ? 'Daftar akun' : 'Login'}</h1>
+					<h1>
+						{authMode === 'login'
+							? 'Login'
+							: registerStep === 'username'
+								? 'Buat username'
+								: 'Daftar akun'}
+					</h1>
 				</div>
 			</div>
 
@@ -551,44 +644,94 @@
 				<button
 					class:chosen={authMode === 'register'}
 					type="button"
-					onclick={() => (authMode = 'register')}>Register</button
+					onclick={() => switchAuthMode('register')}>Register</button
 				>
 				<button
 					class:chosen={authMode === 'login'}
 					type="button"
-					onclick={() => (authMode = 'login')}>Login</button
+					onclick={() => switchAuthMode('login')}>Login</button
 				>
 			</div>
 
 			<form class="auth-form" onsubmit={(event) => (event.preventDefault(), submitAuth())}>
-				<label>
-					<span>Username</span>
-					<input
-						autocomplete="username"
-						maxlength="18"
-						placeholder="input username kamu"
-						bind:value={authName}
-					/>
-				</label>
+				{#if authMode === 'login'}
+					<label>
+						<span>Email</span>
+						<input
+							autocomplete="email"
+							inputmode="email"
+							placeholder="email kamu"
+							type="email"
+							bind:value={authEmail}
+						/>
+					</label>
 
-				<div class="avatar-grid" aria-label="Avatar">
-					{#each avatarOptions as avatar (avatar)}
-						<button
-							class:chosen={selectedAvatar === avatar}
-							type="button"
-							onclick={() => (selectedAvatar = avatar)}
-						>
-							{avatar}
-						</button>
-					{/each}
-				</div>
+					<label>
+						<span>Password</span>
+						<input
+							autocomplete="current-password"
+							placeholder="password kamu"
+							type="password"
+							bind:value={authPassword}
+						/>
+					</label>
+				{:else if registerStep === 'credentials'}
+					<label>
+						<span>Email</span>
+						<input
+							autocomplete="email"
+							inputmode="email"
+							placeholder="email kamu"
+							type="email"
+							bind:value={authEmail}
+						/>
+					</label>
+
+					<label>
+						<span>Password</span>
+						<input
+							autocomplete="new-password"
+							placeholder="minimal 6 karakter"
+							type="password"
+							bind:value={authPassword}
+						/>
+					</label>
+
+					<label>
+						<span>Konfirmasi password</span>
+						<input
+							autocomplete="new-password"
+							placeholder="ulang password"
+							type="password"
+							bind:value={authConfirmPassword}
+						/>
+					</label>
+				{:else}
+					<p class="auth-note">
+						Akun sudah siap. Sekarang bikin username yang bakal kelihatan di room.
+					</p>
+
+					<label>
+						<span>Username</span>
+						<input
+							autocomplete="username"
+							maxlength="18"
+							placeholder="input username kamu"
+							bind:value={authName}
+						/>
+					</label>
+				{/if}
 
 				{#if authError}
 					<p class="form-error">{authError}</p>
 				{/if}
 
 				<button class="primary start-button" type="submit">
-					{authMode === 'register' ? 'Buat username' : 'Masuk'}
+					{authMode === 'login'
+						? 'Masuk'
+						: registerStep === 'credentials'
+							? 'Register'
+							: 'Buat username'}
 				</button>
 			</form>
 		</section>
@@ -1251,23 +1394,10 @@
 	}
 
 	.auth-tabs,
-	.avatar-grid,
 	.segmented {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 8px;
-	}
-
-	.avatar-grid {
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
-
-	.avatar-grid button {
-		min-width: 0;
-		padding-inline: 6px;
-		font-size: 0.84rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 
 	.auth-form,
@@ -1545,7 +1675,6 @@
 
 	.secondary,
 	.auth-tabs button,
-	.avatar-grid button,
 	.segmented button {
 		background: rgba(248, 242, 228, 0.12);
 		color: #f8f2e4;
@@ -1559,6 +1688,17 @@
 	.form-error {
 		color: #ffb0a5;
 		font-weight: 800;
+	}
+
+	.auth-note {
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 8px;
+		padding: 10px 12px;
+		background: rgba(248, 242, 228, 0.08);
+		color: rgba(248, 242, 228, 0.78);
+		font-size: 0.86rem;
+		font-weight: 760;
+		line-height: 1.35;
 	}
 
 	.felt {
