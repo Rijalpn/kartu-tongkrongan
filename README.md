@@ -42,6 +42,12 @@ Build for Cloudflare:
 pnpm build
 ```
 
+Deploy to Cloudflare Pages:
+
+```sh
+pnpm run deploy:pages
+```
+
 Preview the production build:
 
 ```sh
