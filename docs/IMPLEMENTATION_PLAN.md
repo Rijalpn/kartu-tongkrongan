@@ -37,5 +37,6 @@
 ## Phase 5: Polish
 
 - Add animation, sound toggles, mobile hand ergonomics, and PWA install.
-- Add more automated tests around waris/lawan, bomb, and score tiebreakers.
+- Add more automated tests around waris/lawan, four of a kind, and score
+  tiebreakers.
 - Run browser checks across desktop and mobile viewports.

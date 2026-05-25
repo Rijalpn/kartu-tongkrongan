@@ -34,15 +34,6 @@ export function evaluateCombo(cards: Card[]): Combo | null {
 		};
 	}
 
-	if (sorted.length === 4 && rankCounts.size === 1) {
-		const [first] = sorted;
-		return {
-			kind: 'fourOfAKind',
-			cards: sorted,
-			rankValue: rankValue(first.rank)
-		};
-	}
-
 	if (sorted.length !== 5) {
 		return null;
 	}
@@ -50,6 +41,15 @@ export function evaluateCombo(cards: Card[]): Combo | null {
 	const straightPower = getStraightPower(sorted);
 	const flushSuit = getFlushSuit(sorted);
 	const fullHouseTripleRank = getFullHouseTripleRank(rankCounts);
+	const fourOfAKindRank = getFourOfAKindRank(rankCounts);
+
+	if (fourOfAKindRank) {
+		return {
+			kind: 'fourOfAKind',
+			cards: sorted,
+			rankValue: rankValue(fourOfAKindRank)
+		};
+	}
 
 	if (fullHouseTripleRank) {
 		return {
@@ -97,31 +97,27 @@ export function canBeat(current: Combo | null, challenger: Combo | null): boolea
 		return true;
 	}
 
-	if (current.kind === 'fourOfAKind' && isBombPairTwos(challenger)) {
-		return true;
-	}
-
 	if (current.kind === challenger.kind) {
 		return compareSameKind(current, challenger) > 0;
 	}
 
 	if (current.kind === 'straight') {
-		return ['flush', 'straightFlush', 'fullHouse'].includes(challenger.kind);
+		return ['flush', 'straightFlush', 'fullHouse', 'fourOfAKind'].includes(challenger.kind);
 	}
 
 	if (current.kind === 'flush') {
-		return ['straight', 'straightFlush', 'fullHouse'].includes(challenger.kind);
+		return ['straight', 'straightFlush', 'fullHouse', 'fourOfAKind'].includes(challenger.kind);
 	}
 
 	if (current.kind === 'straightFlush') {
-		return challenger.kind === 'fullHouse';
+		return ['fullHouse', 'fourOfAKind'].includes(challenger.kind);
+	}
+
+	if (current.kind === 'fullHouse') {
+		return challenger.kind === 'fourOfAKind';
 	}
 
 	return false;
-}
-
-export function isBombPairTwos(combo: Combo): boolean {
-	return combo.kind === 'pair' && combo.cards.every((card) => card.rank === '2');
 }
 
 function compareSameKind(current: Combo, challenger: Combo): number {
@@ -238,6 +234,16 @@ function getFullHouseTripleRank(rankCounts: Map<Rank, number>): Rank | null {
 
 	for (const [rank, count] of rankCounts) {
 		if (count === 3) {
+			return rank;
+		}
+	}
+
+	return null;
+}
+
+function getFourOfAKindRank(rankCounts: Map<Rank, number>): Rank | null {
+	for (const [rank, count] of rankCounts) {
+		if (count === 4) {
 			return rank;
 		}
 	}

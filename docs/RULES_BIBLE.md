@@ -33,7 +33,8 @@ against the tongkrongan version instead of generic Capsa Banting rules.
 - Straight: exactly 5 cards with consecutive ranks.
 - Flush: exactly 5 cards with the same suit.
 - Full house: exactly 5 cards, one triple plus one pair.
-- Four of a kind: exactly 4 cards of the same rank.
+- Four of a kind: exactly 5 cards, four cards of the same rank plus one free
+  kicker card.
 - Straight flush: exactly 5 consecutive cards with the same suit.
 
 ## Combo Comparison
@@ -52,7 +53,8 @@ against the tongkrongan version instead of generic Capsa Banting rules.
   - a higher straight;
   - any flush;
   - any straight flush;
-  - any full house.
+  - any full house;
+  - any four of a kind.
 - Straight strength is decided by the starting rank.
 - Example: `3-4-5-6-7` loses to `4-5-6-7-8`.
 - If the straight sequence is identical, compare the suit of the starting card.
@@ -65,7 +67,8 @@ against the tongkrongan version instead of generic Capsa Banting rules.
   - a flush with a higher suit;
   - any straight;
   - any straight flush;
-  - any full house.
+  - any full house;
+  - any four of a kind.
 - Flush vs flush is decided by suit only.
 - If both flushes have the same suit, another flush cannot answer it.
 - A spade flush can still be answered by any straight.
@@ -73,31 +76,23 @@ against the tongkrongan version instead of generic Capsa Banting rules.
 ### Straight Flush
 
 - A straight flush beats normal straights and normal flushes.
-- A straight flush can only be answered by a full house.
+- A straight flush can be answered by any full house or any four of a kind.
 
 ### Full House
 
-- Full house is the strongest 5-card category.
-- A full house can only be answered by a higher full house.
+- Full house is stronger than straight, flush, and straight flush.
+- A full house can be answered by a higher full house or any four of a kind.
 - Full house strength is decided by the rank of its triple.
 - Example: `777 + pair` loses to `888 + pair`.
 
 ### Four Of A Kind
 
-- Four of a kind can be answered by:
-  - a higher four of a kind;
-  - a bomb made from a pair of rank `2`.
-- It does not join the straight/flush/full-house lane.
-
-## Bomb Rule
-
-- Bomb is a pair of rank `2`.
-- Bomb can only be used against an active four of a kind.
-- Bomb can be played when the turn reaches the player holding the pair of `2`.
-- If a bomb succeeds:
-  - the bomber gets 5 points;
-  - the round ends immediately;
-  - cards are shuffled and a new round starts.
+- Four of a kind is the strongest 5-card category.
+- It is five cards: four cards of the same rank plus one free kicker.
+- Four of a kind can answer any straight, flush, straight flush, or full house.
+- Four of a kind can only be answered by a higher four of a kind.
+- Four of a kind strength is decided by the rank of the four matching cards.
+- The kicker does not affect strength.
 
 ## Skip And Refresh
 
@@ -123,7 +118,6 @@ against the tongkrongan version instead of generic Capsa Banting rules.
 - Second player to empty hand: 2 points.
 - Third player to empty hand: 1 point.
 - Last player: 0 points.
-- Successful bomb: 5 points to the bomber and the round ends immediately.
 
 ## Room Target
 

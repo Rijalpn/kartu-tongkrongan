@@ -40,8 +40,8 @@ describe('local scenario loader', () => {
 		}
 	});
 
-	it('plays the bomb scenario into an immediate five-point round end', () => {
-		const loaded = loadLocalScenario('four-kind-bomb', 100);
+	it('plays the four-kind scenario over a full house without ending the round by itself', () => {
+		const loaded = loadLocalScenario('four-kind-top', 100);
 		const activePlayer = loaded.state.players.find(
 			(player) => player.id === loaded.state.activePlayerId
 		);
@@ -51,8 +51,9 @@ describe('local scenario loader', () => {
 		const result = playCards(loaded.state, loaded.state.activePlayerId, selectedCards);
 
 		expect(result.ok).toBe(true);
-		expect(result.state.roundOver).toBe(true);
-		expect(result.state.players.find((player) => player.id === 'p2')?.score).toBe(5);
+		expect(result.state.table.combo?.kind).toBe('fourOfAKind');
+		expect(result.state.table.cards).toHaveLength(5);
+		expect(result.state.roundOver).toBe(false);
 	});
 
 	it('lets the waris scenario refresh after all remaining players skip', () => {

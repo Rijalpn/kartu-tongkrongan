@@ -77,32 +77,53 @@ describe('local gameplay prototype flow', () => {
 		expect(secondSkip.message).toContain('waris');
 	});
 
-	it('ends the round and gives five points for a pair-two bomb', () => {
+	it('lets five-card four of a kind beat a full house as a normal play', () => {
 		const state = makeState({
 			activePlayerId: 'p2',
 			table: {
 				combo: evaluateCombo([
-					card('A', 'diamond'),
-					card('A', 'club'),
-					card('A', 'heart'),
-					card('A', 'spade')
+					card('K', 'diamond'),
+					card('K', 'club'),
+					card('K', 'heart'),
+					card('8', 'diamond'),
+					card('8', 'spade')
 				]),
-				cards: [card('A', 'diamond'), card('A', 'club'), card('A', 'heart'), card('A', 'spade')],
+				cards: [
+					card('K', 'diamond'),
+					card('K', 'club'),
+					card('K', 'heart'),
+					card('8', 'diamond'),
+					card('8', 'spade')
+				],
 				playedById: 'p1'
 			},
 			players: [
 				player('p1', [card('3', 'diamond')]),
-				player('p2', [card('2', 'diamond'), card('2', 'spade')]),
+				player('p2', [
+					card('A', 'diamond'),
+					card('A', 'club'),
+					card('A', 'heart'),
+					card('A', 'spade'),
+					card('4', 'diamond'),
+					card('2', 'spade')
+				]),
 				player('p3', [card('4', 'diamond')])
 			]
 		});
 
-		const result = playCards(state, 'p2', [card('2', 'diamond'), card('2', 'spade')]);
+		const result = playCards(state, 'p2', [
+			card('A', 'diamond'),
+			card('A', 'club'),
+			card('A', 'heart'),
+			card('A', 'spade'),
+			card('4', 'diamond')
+		]);
 
 		expect(result.ok).toBe(true);
-		expect(result.state.roundOver).toBe(true);
-		expect(result.state.players[1].score).toBe(5);
-		expect(comboLabel(result.state.table.combo)).toBe('pair');
+		expect(result.state.roundOver).toBe(false);
+		expect(result.state.players[1].score).toBe(0);
+		expect(comboLabel(result.state.table.combo)).toBe('four of a kind');
+		expect(result.state.table.cards).toHaveLength(5);
 	});
 
 	it('scores normal finish order when the next player empties their hand', () => {

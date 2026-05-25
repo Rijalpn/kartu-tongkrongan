@@ -7,7 +7,7 @@ export type LocalScenarioId =
 	| 'straight-vs-flush'
 	| 'flush-vs-straight'
 	| 'full-house-ladder'
-	| 'four-kind-bomb'
+	| 'four-kind-top'
 	| 'waris-finished-owner'
 	| 'finish-scoring';
 
@@ -40,9 +40,9 @@ export const LOCAL_SCENARIOS: LocalScenario[] = [
 		summary: 'Table full house 7. Raka can answer with full house 8.'
 	},
 	{
-		id: 'four-kind-bomb',
-		label: 'Bomb Pair 2',
-		summary: 'Table four of a kind. Raka can bomb with pair 2.'
+		id: 'four-kind-top',
+		label: 'Four Kind Top',
+		summary: 'Table full house. Raka can answer with four aces plus a kicker.'
 	},
 	{
 		id: 'waris-finished-owner',
@@ -194,29 +194,36 @@ const scenarioBuilders: Record<
 			selectedCardCodes: selectedCards.map(cardCode)
 		};
 	},
-	'four-kind-bomb': (targetScore) => {
-		const selectedCards = [card('2', 'diamond'), card('2', 'spade')];
+	'four-kind-top': (targetScore) => {
+		const selectedCards = [
+			card('A', 'diamond'),
+			card('A', 'club'),
+			card('A', 'heart'),
+			card('A', 'spade'),
+			card('5', 'heart')
+		];
 
 		return {
 			state: scenarioState({
 				targetScore,
 				activePlayerId: 'p2',
 				table: table(
-					[card('A', 'diamond'), card('A', 'club'), card('A', 'heart'), card('A', 'spade')],
+					[
+						card('K', 'diamond'),
+						card('K', 'club'),
+						card('K', 'heart'),
+						card('8', 'diamond'),
+						card('8', 'spade')
+					],
 					'p1'
 				),
 				players: [
 					player('p1', 'Host', [card('3', 'diamond'), card('4', 'club'), card('9', 'club')]),
-					player('p2', 'Raka', [
-						...selectedCards,
-						card('5', 'heart'),
-						card('9', 'diamond'),
-						card('Q', 'club')
-					]),
+					player('p2', 'Raka', [...selectedCards, card('9', 'diamond'), card('Q', 'club')]),
 					player('p3', 'Dimas', [card('4', 'diamond'), card('7', 'club'), card('10', 'heart')]),
 					player('p4', 'Bima', [card('5', 'diamond'), card('8', 'club'), card('K', 'heart')])
 				],
-				message: 'Scenario: bomb four of a kind with pair 2.'
+				message: 'Scenario: four of a kind beats any full house.'
 			}),
 			selectedCardCodes: selectedCards.map(cardCode)
 		};

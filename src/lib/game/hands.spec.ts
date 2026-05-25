@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDeck } from './cards';
-import { canBeat, evaluateCombo, isBombPairTwos } from './hands';
+import { canBeat, evaluateCombo } from './hands';
 import type { Card, Rank, Suit } from './types';
 
 describe('tongkrongan card rules', () => {
@@ -68,7 +68,7 @@ describe('tongkrongan card rules', () => {
 		expect(canBeat(straight, diamondFlush)).toBe(true);
 	});
 
-	it('only lets a full house answer a straight flush', () => {
+	it('lets full house and four of a kind answer a straight flush', () => {
 		const straightFlush = combo([
 			['3', 'heart'],
 			['4', 'heart'],
@@ -83,6 +83,13 @@ describe('tongkrongan card rules', () => {
 			['9', 'heart'],
 			['9', 'spade']
 		]);
+		const fourOfAKind = combo([
+			['A', 'diamond'],
+			['A', 'club'],
+			['A', 'heart'],
+			['A', 'spade'],
+			['3', 'diamond']
+		]);
 		const spadeFlush = combo([
 			['3', 'spade'],
 			['5', 'spade'],
@@ -92,6 +99,7 @@ describe('tongkrongan card rules', () => {
 		]);
 
 		expect(canBeat(straightFlush, fullHouse)).toBe(true);
+		expect(canBeat(straightFlush, fourOfAKind)).toBe(true);
 		expect(canBeat(straightFlush, spadeFlush)).toBe(false);
 	});
 
@@ -114,22 +122,54 @@ describe('tongkrongan card rules', () => {
 		expect(canBeat(sevens, eights)).toBe(true);
 	});
 
-	it('lets a pair of twos bomb four of a kind only', () => {
+	it('treats four of a kind as five cards with a free kicker', () => {
+		expect(
+			combo([
+				['A', 'diamond'],
+				['A', 'club'],
+				['A', 'heart'],
+				['A', 'spade']
+			])
+		).toBeNull();
+
+		const fourAces = combo([
+			['A', 'diamond'],
+			['A', 'club'],
+			['A', 'heart'],
+			['A', 'spade'],
+			['3', 'diamond']
+		]);
+
+		expect(fourAces?.kind).toBe('fourOfAKind');
+		expect(fourAces?.cards).toHaveLength(5);
+	});
+
+	it('lets four of a kind beat any full house and only lose to a higher four of a kind', () => {
+		const fullHouseTwos = combo([
+			['2', 'diamond'],
+			['2', 'club'],
+			['2', 'heart'],
+			['K', 'diamond'],
+			['K', 'spade']
+		]);
 		const fourKings = combo([
 			['K', 'diamond'],
 			['K', 'club'],
 			['K', 'heart'],
-			['K', 'spade']
+			['K', 'spade'],
+			['3', 'diamond']
 		]);
-		const bomb = combo([
-			['2', 'diamond'],
-			['2', 'spade']
+		const fourAces = combo([
+			['A', 'diamond'],
+			['A', 'club'],
+			['A', 'heart'],
+			['A', 'spade'],
+			['4', 'diamond']
 		]);
-		const singleAce = combo([['A', 'spade']]);
 
-		expect(isBombPairTwos(bomb!)).toBe(true);
-		expect(canBeat(fourKings, bomb)).toBe(true);
-		expect(canBeat(singleAce, bomb)).toBe(false);
+		expect(canBeat(fullHouseTwos, fourKings)).toBe(true);
+		expect(canBeat(fourKings, fullHouseTwos)).toBe(false);
+		expect(canBeat(fourKings, fourAces)).toBe(true);
 	});
 });
 

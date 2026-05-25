@@ -1,6 +1,6 @@
 import { cardCode, createDeck, shuffleDeck, shuffleDeckSecure, sortCards } from './cards';
-import { canBeat, evaluateCombo, isBombPairTwos } from './hands';
-import { BOMB_POINTS, MATCH_TITLES, scoreFinishOrder } from './scoring';
+import { canBeat, evaluateCombo } from './hands';
+import { MATCH_TITLES, scoreFinishOrder } from './scoring';
 import type { Card, Combo, PlayerId, PlayerStanding } from './types';
 
 export type LocalPlayer = {
@@ -147,34 +147,8 @@ export function playCards(
 		return fail(state, `${comboLabel(combo)} cannot beat ${comboLabel(state.table.combo)}.`);
 	}
 
-	const bomb = state.table.combo?.kind === 'fourOfAKind' && isBombPairTwos(combo);
 	const nextPlayers = removeCardsFromPlayer(state.players, playerId, cards);
 	const playerAfterMove = getPlayerFromList(nextPlayers, playerId);
-
-	if (bomb) {
-		const bombPlayers = nextPlayers.map((nextPlayer) =>
-			nextPlayer.id === playerId
-				? { ...nextPlayer, score: nextPlayer.score + BOMB_POINTS }
-				: nextPlayer
-		);
-		const message = `${getPlayerName(bombPlayers, playerId)} bombs four of a kind for ${BOMB_POINTS} points.`;
-
-		return {
-			ok: true,
-			message,
-			state: pushLog(
-				{
-					...state,
-					players: bombPlayers,
-					table: { combo, cards: sortCards(cards), playedById: playerId },
-					skippedPlayerIds: [],
-					roundOver: true,
-					message
-				},
-				message
-			)
-		};
-	}
 
 	const finishOrder =
 		playerAfterMove && playerAfterMove.hand.length === 0 && !state.finishOrder.includes(playerId)
