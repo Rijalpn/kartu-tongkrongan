@@ -50,22 +50,22 @@
 		players: RoomPlayer[];
 	};
 
-	type Friend = {
-		username: string;
-		avatar: string;
-		title: string;
-		online: boolean;
-	};
-
-	type FriendRequest = {
-		username: string;
-		avatar: string;
-		title: string;
-		status: 'incoming' | 'sent';
-	};
-
 	type AuthResponse = {
 		user?: UserProfile | null;
+		error?: string;
+	};
+
+	type FriendSearchResult = UserProfile & {
+		relationship: 'sent' | 'incoming' | null;
+	};
+
+	type FriendSearchResponse = {
+		users?: FriendSearchResult[];
+		error?: string;
+	};
+
+	type FriendRequestResponse = {
+		user?: FriendSearchResult;
 		error?: string;
 	};
 
@@ -73,6 +73,7 @@
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
 	const hiddenCardCountAt = 5;
+	const skeletonRows = [0, 1, 2] as const;
 	const dealTargets = [
 		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
 		{ x: '34vw', y: '-18vh', rotate: '11deg' },
@@ -102,15 +103,12 @@
 	let selectedCodes = $state<string[]>([]);
 	let isDealing = $state(false);
 	let drawerMode = $state<DrawerMode>(null);
+	let friendPanelOpen = $state(false);
 	let friendSearch = $state('');
 	let friendNotice = $state('');
-	let friends = $state<Friend[]>([
-		{ username: 'Bima', avatar: avatarForName('Bima'), title: 'Unranked', online: true }
-	]);
-	let friendRequests = $state<FriendRequest[]>([
-		{ username: 'Dimas', avatar: avatarForName('Dimas'), title: 'Unranked', status: 'incoming' },
-		{ username: 'Raka', avatar: avatarForName('Raka'), title: 'Request sent', status: 'sent' }
-	]);
+	let friendLoading = $state(false);
+	let friendRequestingId = $state<string | null>(null);
+	let friendResults = $state<FriendSearchResult[]>([]);
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selectedCards = $derived(
@@ -333,6 +331,9 @@
 		currentRoom = null;
 		selectedCodes = [];
 		drawerMode = null;
+		closeFriendPanel();
+		friendSearch = '';
+		friendResults = [];
 		screenMode = 'auth';
 	}
 
@@ -464,71 +465,94 @@
 		}
 	}
 
-	function sendFriendRequest() {
+	function openFriendPanel() {
+		friendPanelOpen = true;
+		friendNotice = '';
+	}
+
+	function closeFriendPanel() {
+		friendPanelOpen = false;
+		friendNotice = '';
+		friendLoading = false;
+		friendRequestingId = null;
+	}
+
+	async function searchFriendByUsername() {
 		const username = friendSearch.trim().replace(/\s+/g, ' ');
 
 		if (username.length < 3) {
 			friendNotice = 'Username minimal 3 karakter.';
+			friendResults = [];
 			return;
 		}
 
 		if (profile && username.toLowerCase() === profile.username.toLowerCase()) {
 			friendNotice = 'Username itu akun kamu sendiri.';
+			friendResults = [];
 			return;
 		}
 
-		const isAlreadyFriend = friends.some(
-			(friend) => friend.username.toLowerCase() === username.toLowerCase()
+		friendLoading = true;
+		friendNotice = '';
+		friendResults = [];
+
+		const result = await callFriend<FriendSearchResponse>(
+			`/api/friends/search?username=${encodeURIComponent(username)}`
 		);
-		const isRequested = friendRequests.some(
-			(request) => request.username.toLowerCase() === username.toLowerCase()
-		);
+		friendLoading = false;
 
-		if (isAlreadyFriend || isRequested) {
-			friendNotice = `${username} sudah ada di list.`;
+		if (result.error) {
+			friendNotice = result.error;
 			return;
 		}
 
-		friendRequests = [
-			...friendRequests,
-			{
-				username,
-				avatar: avatarForName(username, friendRequests.length),
-				title: 'Request sent',
-				status: 'sent'
-			}
-		];
-		friendSearch = '';
-		friendNotice = `Request ke ${username} terkirim.`;
+		friendResults = result.users ?? [];
+		friendNotice = friendResults.length === 0 ? 'Username belum ketemu.' : '';
 	}
 
-	function acceptFriendRequest(username: string) {
-		const request = friendRequests.find((item) => item.username === username);
+	async function requestFriend(user: FriendSearchResult) {
+		if (friendRequestingId) return;
 
-		if (!request) {
+		friendRequestingId = user.id;
+		friendNotice = '';
+		const result = await callFriend<FriendRequestResponse>('/api/friends/requests', {
+			method: 'POST',
+			body: JSON.stringify({ username: user.username })
+		});
+		friendRequestingId = null;
+
+		if (result.error) {
+			friendNotice = result.error;
 			return;
 		}
 
-		friends = [
-			...friends,
-			{
-				username: request.username,
-				avatar: request.avatar,
-				title: request.title === 'Request sent' ? 'Unranked' : request.title,
-				online: true
+		const updatedUser = result.user ?? { ...user, relationship: 'sent' as const };
+		friendResults = friendResults.map((item) => (item.id === user.id ? updatedUser : item));
+		friendNotice = `Request ke ${updatedUser.username} terkirim.`;
+	}
+
+	async function callFriend<T extends { error?: string }>(
+		path: string,
+		init?: RequestInit
+	): Promise<T> {
+		try {
+			const response = await fetch(path, {
+				...init,
+				headers: {
+					...(init?.body ? { 'content-type': 'application/json' } : {}),
+					...(init?.headers ?? {})
+				}
+			});
+			const result = (await response.json().catch(() => ({}))) as T;
+
+			if (!response.ok) {
+				return { error: result.error ?? 'Friend service belum siap.' } as T;
 			}
-		];
-		friendRequests = friendRequests.filter((item) => item.username !== username);
-		friendNotice = `${request.username} masuk friend list.`;
-	}
 
-	function declineFriendRequest(username: string) {
-		friendRequests = friendRequests.filter((item) => item.username !== username);
-		friendNotice = `Request ${username} dihapus.`;
-	}
-
-	function friendRequestKey(request: FriendRequest): string {
-		return `${request.status}-${request.username}`;
+			return result;
+		} catch {
+			return { error: 'Koneksi friend gagal.' } as T;
+		}
 	}
 
 	function leaveRoom() {
@@ -691,7 +715,14 @@
 
 {#if screenMode === 'auth'}
 	<main class="auth-shell">
-		<section class="auth-panel" aria-label="Login register">
+		<div class="auth-motion" aria-hidden="true">
+			<span class="float-card float-card-a"><i>♠</i></span>
+			<span class="float-card float-card-b"><i>♥</i></span>
+			<span class="float-chip float-chip-a">♦</span>
+			<span class="float-chip float-chip-b">♣</span>
+		</div>
+
+		<section class:auth-busy={authLoading} class="auth-panel" aria-label="Login register">
 			<div class="brand-lockup setup-brand">
 				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
 				<div>
@@ -802,6 +833,20 @@
 								: 'Buat username'}
 				</button>
 			</form>
+
+			{#if authLoading}
+				<div class="auth-loader" aria-live="polite">
+					<div class="skeleton-cards" aria-hidden="true">
+						<span></span>
+						<span></span>
+						<span></span>
+					</div>
+					<div class="skeleton-copy" aria-hidden="true">
+						<span></span>
+						<span></span>
+					</div>
+				</div>
+			{/if}
 		</section>
 	</main>
 {:else if screenMode === 'home'}
@@ -814,10 +859,16 @@
 					<h1>Clash Deck</h1>
 				</div>
 			</div>
-			<div class="profile-chip">
-				<span>{profile?.avatar}</span>
-				<strong>{profile?.username}</strong>
-				<button type="button" class="icon-button" onclick={logout}>Logout</button>
+			<div class="header-actions">
+				<button type="button" class="friend-trigger" onclick={openFriendPanel}>
+					<span aria-hidden="true"><i>♠</i><i>♦</i></span>
+					Add Friend
+				</button>
+				<div class="profile-chip">
+					<span>{profile?.avatar}</span>
+					<strong>{profile?.username}</strong>
+					<button type="button" class="icon-button" onclick={logout}>Logout</button>
+				</div>
 			</div>
 		</header>
 
@@ -896,82 +947,99 @@
 					</button>
 				{/if}
 			</section>
+		</section>
 
-			<section class="room-action-panel friends-panel">
-				<div class="friends-head">
-					<div>
-						<p class="eyebrow">Friends</p>
-						<h2>Add Friend</h2>
-					</div>
-					<span>{friends.length} teman</span>
-				</div>
+		{#if friendPanelOpen}
+			<div class="friend-layer">
+				<button
+					type="button"
+					class="friend-layer-dismiss"
+					aria-label="Close add friend"
+					onclick={closeFriendPanel}
+				></button>
+				<div class="friend-panel" aria-label="Add friend panel" aria-modal="true" role="dialog">
+					<header>
+						<div>
+							<p class="eyebrow">Social</p>
+							<h2>Add Friend</h2>
+						</div>
+						<button type="button" class="icon-button" onclick={closeFriendPanel}>Close</button>
+					</header>
 
-				<form
-					class="friend-search"
-					onsubmit={(event) => (event.preventDefault(), sendFriendRequest())}
-				>
-					<label>
-						<span>Cari username</span>
-						<input
-							autocomplete="off"
-							maxlength="18"
-							placeholder="input username teman"
-							bind:value={friendSearch}
-						/>
-					</label>
-					<button type="submit" class="primary">Add friend</button>
-				</form>
+					<form
+						class="friend-finder"
+						onsubmit={(event) => (event.preventDefault(), searchFriendByUsername())}
+					>
+						<label>
+							<span>Cari username</span>
+							<input
+								autocomplete="off"
+								maxlength="18"
+								placeholder="ketik username"
+								bind:value={friendSearch}
+							/>
+						</label>
+						<button class="primary" disabled={friendLoading} type="submit">
+							{friendLoading ? 'Mencari...' : 'Search'}
+						</button>
+					</form>
 
-				{#if friendNotice}
-					<p class="friend-notice">{friendNotice}</p>
-				{/if}
-
-				<div class="friend-columns">
-					<section aria-label="Friend list">
-						<p class="control-label">Friend list</p>
-						<div class="friend-list">
-							{#each friends as friend (friend.username)}
+					{#if friendLoading}
+						<div class="friend-skeleton" aria-live="polite">
+							{#each skeletonRows as row (row)}
+								<article>
+									<span></span>
+									<div>
+										<i></i>
+										<i></i>
+									</div>
+									<b></b>
+								</article>
+							{/each}
+						</div>
+					{:else if friendResults.length > 0}
+						<div class="friend-results">
+							{#each friendResults as friend (friend.id)}
 								<article>
 									<span>{friend.avatar}</span>
 									<div>
 										<strong>{friend.username}</strong>
-										<small>{friend.online ? 'Online' : 'Offline'} / {friend.title}</small>
+										<small>{friend.title}</small>
 									</div>
+									<button
+										type="button"
+										class="secondary tiny-action"
+										disabled={friend.relationship !== null || friendRequestingId === friend.id}
+										onclick={() => requestFriend(friend)}
+									>
+										{friendRequestingId === friend.id
+											? 'Sending'
+											: friend.relationship === 'sent'
+												? 'Sent'
+												: friend.relationship === 'incoming'
+													? 'Incoming'
+													: 'Add'}
+									</button>
 								</article>
 							{/each}
 						</div>
-					</section>
+					{:else}
+						<div class="friend-empty" aria-hidden={!friendNotice}>
+							<div class="mini-hand">
+								<span>♠</span>
+								<span>♥</span>
+								<span>♦</span>
+							</div>
+							<p>{friendNotice || 'Cari username akun yang sudah register.'}</p>
+						</div>
+					{/if}
 
-					<section aria-label="Friend requests">
-						<p class="control-label">Request</p>
-						<div class="friend-list">
-							{#each friendRequests as request (friendRequestKey(request))}
-								<article>
-									<span>{request.avatar}</span>
-									<div>
-										<strong>{request.username}</strong>
-										<small>{request.status === 'incoming' ? 'Minta add' : 'Menunggu approve'}</small
-										>
-									</div>
-									{#if request.status === 'incoming'}
-										<button
-											type="button"
-											class="tiny-action"
-											onclick={() => acceptFriendRequest(request.username)}>Accept</button
-										>
-										<button
-											type="button"
-											class="tiny-action secondary"
-											onclick={() => declineFriendRequest(request.username)}>Decline</button
-										>
-									{/if}
-								</article>
-							{/each}
-						</div>
-					</section>
+					{#if friendNotice && friendResults.length > 0}
+						<p class="friend-notice">{friendNotice}</p>
+					{/if}
 				</div>
-			</section>
-		</section>
+			</div>
+		{/if}
 	</main>
 {:else if screenMode === 'room' && currentRoom}
 	<main class="room-shell">
@@ -1325,13 +1393,86 @@
 
 	.auth-shell {
 		display: grid;
+		position: relative;
+		overflow: hidden;
 		place-items: center;
+	}
+
+	.auth-motion {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+	}
+
+	.float-card,
+	.float-chip {
+		position: absolute;
+		display: grid;
+		place-items: center;
+		opacity: 0.62;
+		filter: drop-shadow(0 18px 22px rgba(0, 0, 0, 0.22));
+		will-change: transform;
+	}
+
+	.float-card {
+		width: 62px;
+		aspect-ratio: 0.7;
+		border: 1px solid rgba(248, 242, 228, 0.5);
+		border-radius: 8px;
+		background:
+			linear-gradient(145deg, rgba(255, 255, 255, 0.94), rgba(224, 217, 199, 0.82)), #f8f2e4;
+		color: #191812;
+		font-size: 1.28rem;
+		font-weight: 950;
+		animation: auth-float-card 9s ease-in-out infinite alternate;
+	}
+
+	.float-card i {
+		font-style: normal;
+	}
+
+	.float-card-b {
+		right: 13vw;
+		bottom: 16vh;
+		color: #cf2836;
+		animation-delay: -3.2s;
+	}
+
+	.float-card-a {
+		left: 12vw;
+		top: 18vh;
+		transform: rotate(-14deg);
+	}
+
+	.float-chip {
+		width: 46px;
+		aspect-ratio: 1;
+		border: 1px solid rgba(229, 201, 118, 0.45);
+		border-radius: 999px;
+		background: radial-gradient(circle at 34% 28%, #f6dc86, #bd833a 62%, #7d4a1e);
+		color: #18150f;
+		font-size: 1rem;
+		font-weight: 950;
+		animation: auth-float-chip 7.8s ease-in-out infinite alternate;
+	}
+
+	.float-chip-a {
+		right: 21vw;
+		top: 22vh;
+		color: #a81f2b;
+	}
+
+	.float-chip-b {
+		left: 22vw;
+		bottom: 18vh;
+		animation-delay: -2.4s;
 	}
 
 	.auth-panel,
 	.room-action-panel,
 	.hand-panel,
-	.match-drawer {
+	.match-drawer,
+	.friend-panel {
 		border: 1px solid rgba(248, 242, 228, 0.14);
 		border-radius: 12px;
 		background:
@@ -1341,9 +1482,31 @@
 
 	.auth-panel {
 		display: grid;
+		position: relative;
+		z-index: 1;
 		width: min(430px, 100%);
 		gap: 18px;
+		overflow: hidden;
 		padding: 18px;
+		backdrop-filter: blur(18px);
+	}
+
+	.auth-panel::before {
+		content: '';
+		position: absolute;
+		inset: -40% -20% auto;
+		height: 220px;
+		background: radial-gradient(circle, rgba(229, 201, 118, 0.18), transparent 62%);
+		pointer-events: none;
+	}
+
+	.auth-panel > * {
+		position: relative;
+		z-index: 1;
+	}
+
+	.auth-busy .auth-form {
+		opacity: 0.72;
 	}
 
 	.app-header,
@@ -1361,11 +1524,16 @@
 	}
 
 	.brand-lockup,
-	.profile-chip {
+	.profile-chip,
+	.header-actions {
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		min-width: 0;
+	}
+
+	.header-actions {
+		justify-content: end;
 	}
 
 	.brand-logo {
@@ -1391,9 +1559,51 @@
 		background: rgba(14, 13, 9, 0.42);
 	}
 
+	.friend-trigger {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 44px;
+		border: 1px solid rgba(229, 201, 118, 0.2);
+		border-radius: 999px;
+		background: linear-gradient(135deg, rgba(229, 201, 118, 0.18), rgba(248, 242, 228, 0.08));
+		color: #f8f2e4;
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.08),
+			0 14px 28px rgba(0, 0, 0, 0.12);
+	}
+
+	.friend-trigger span {
+		position: relative;
+		display: inline-grid;
+		width: 32px;
+		aspect-ratio: 1;
+		place-items: center;
+		border-radius: 999px;
+		background: #e5c05f;
+		color: #171611;
+		overflow: hidden;
+	}
+
+	.friend-trigger i {
+		position: absolute;
+		--suit-x: -6px;
+		--suit-y: -5px;
+		font-style: normal;
+		font-size: 0.9rem;
+		animation: suit-rise 1.8s ease-in-out infinite alternate;
+	}
+
+	.friend-trigger i:last-child {
+		--suit-x: 6px;
+		--suit-y: 5px;
+		color: #c42433;
+		animation-delay: -0.6s;
+	}
+
 	.profile-chip span,
 	.player-list span,
-	.friend-list span {
+	.friend-results > article > span {
 		display: grid;
 		width: 44px;
 		aspect-ratio: 1;
@@ -1406,7 +1616,7 @@
 
 	.profile-chip span,
 	.player-list span,
-	.friend-list span {
+	.friend-results > article > span {
 		width: 36px;
 		border-radius: 999px;
 		font-size: 0.72rem;
@@ -1487,10 +1697,6 @@
 		grid-template-columns: minmax(0, 1fr) minmax(280px, 0.9fr);
 	}
 
-	.friends-panel {
-		grid-column: 1 / -1;
-	}
-
 	.room-dashboard {
 		grid-template-columns: minmax(0, 1fr) minmax(280px, 0.82fr);
 	}
@@ -1553,18 +1759,179 @@
 		font-weight: 950;
 	}
 
-	.friends-head,
-	.friend-search {
+	.friend-layer {
+		position: fixed;
+		z-index: 40;
+		inset: 0;
+		display: grid;
+		align-items: start;
+		justify-items: end;
+		padding: 82px max(18px, calc((100vw - 1180px) / 2)) 18px;
+		background: rgba(7, 8, 6, 0.36);
+		backdrop-filter: blur(10px);
+		animation: panel-fade 140ms ease-out;
+	}
+
+	.friend-layer-dismiss {
+		position: absolute;
+		inset: 0;
+		min-height: 0;
+		border-radius: 0;
+		background: transparent;
+	}
+
+	.friend-panel {
+		position: relative;
+		display: grid;
+		width: min(440px, calc(100vw - 36px));
+		gap: 14px;
+		padding: 16px;
+		transform-origin: top right;
+		animation: panel-pop 180ms ease-out;
+	}
+
+	.friend-panel::before {
+		content: '♠';
+		position: absolute;
+		right: 20px;
+		bottom: 20px;
+		color: rgba(248, 242, 228, 0.045);
+		font-size: 8rem;
+		font-weight: 950;
+		line-height: 1;
+		pointer-events: none;
+	}
+
+	.friend-panel > * {
+		position: relative;
+		z-index: 1;
+	}
+
+	.friend-panel header,
+	.friend-finder {
 		display: grid;
 		gap: 12px;
 	}
 
-	.friends-head {
+	.friend-panel header {
 		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
 	}
 
-	.friends-head > span,
+	.friend-finder {
+		grid-template-columns: minmax(0, 1fr) 112px;
+		align-items: end;
+	}
+
+	.friend-results,
+	.friend-skeleton {
+		display: grid;
+		gap: 8px;
+	}
+
+	.friend-results article,
+	.friend-skeleton article {
+		display: grid;
+		grid-template-columns: 36px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 10px;
+		min-height: 62px;
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 9px;
+		padding: 10px;
+		background: rgba(14, 13, 9, 0.46);
+	}
+
+	.friend-results div,
+	.friend-skeleton div {
+		display: grid;
+		min-width: 0;
+		gap: 5px;
+	}
+
+	.friend-results strong,
+	.friend-results small {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.friend-results small {
+		color: rgba(248, 242, 228, 0.7);
+		font-size: 0.78rem;
+	}
+
+	.friend-skeleton > article > span {
+		width: 36px;
+		aspect-ratio: 1;
+		border-radius: 999px;
+	}
+
+	.friend-skeleton i {
+		display: block;
+		width: 76%;
+		height: 10px;
+	}
+
+	.friend-skeleton i:last-child {
+		width: 46%;
+	}
+
+	.friend-skeleton b {
+		width: 52px;
+		height: 28px;
+	}
+
+	.friend-empty {
+		display: grid;
+		justify-items: center;
+		gap: 12px;
+		border: 1px dashed rgba(248, 242, 228, 0.16);
+		border-radius: 10px;
+		padding: 18px 14px;
+		background: rgba(248, 242, 228, 0.045);
+		text-align: center;
+	}
+
+	.friend-empty p {
+		color: rgba(248, 242, 228, 0.72);
+		font-size: 0.86rem;
+		font-weight: 760;
+	}
+
+	.mini-hand {
+		display: flex;
+		height: 42px;
+		align-items: center;
+	}
+
+	.mini-hand span {
+		display: grid;
+		width: 30px;
+		aspect-ratio: 0.72;
+		margin-left: -5px;
+		place-items: center;
+		border: 1px solid rgba(248, 242, 228, 0.44);
+		border-radius: 5px;
+		background: rgba(248, 242, 228, 0.9);
+		color: #171611;
+		font-size: 0.8rem;
+		font-weight: 950;
+		box-shadow: 0 8px 18px rgba(0, 0, 0, 0.16);
+		animation: mini-card-bob 2.1s ease-in-out infinite alternate;
+	}
+
+	.mini-hand span:nth-child(2) {
+		color: #c42433;
+		animation-delay: -0.7s;
+	}
+
+	.mini-hand span:nth-child(3) {
+		color: #c42433;
+		animation-delay: -1.2s;
+	}
+
 	.friend-notice {
 		border: 1px solid rgba(248, 242, 228, 0.12);
 		border-radius: 999px;
@@ -1575,29 +1942,16 @@
 		font-weight: 850;
 	}
 
-	.friend-search {
-		grid-template-columns: minmax(0, 1fr) minmax(124px, auto);
-		align-items: end;
-	}
-
-	.friend-columns {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 12px;
-	}
-
 	.player-list,
 	.standings,
 	.log-panel,
-	.friend-list,
 	.room-info-panel {
 		display: grid;
 		gap: 8px;
 	}
 
 	.player-list article,
-	.standings article,
-	.friend-list article {
+	.standings article {
 		display: grid;
 		grid-template-columns: 36px 1fr auto;
 		align-items: center;
@@ -1608,22 +1962,15 @@
 		background: rgba(14, 13, 9, 0.46);
 	}
 
-	.friend-list article {
-		grid-template-columns: 36px minmax(0, 1fr) repeat(2, auto);
-	}
-
 	.player-list div,
-	.standings div,
-	.friend-list div {
+	.standings div {
 		min-width: 0;
 	}
 
 	.player-list strong,
 	.player-list small,
 	.standings strong,
-	.standings small,
-	.friend-list strong,
-	.friend-list small {
+	.standings small {
 		display: block;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1632,7 +1979,6 @@
 
 	.player-list small,
 	.standings small,
-	.friend-list small,
 	.combo-readout span,
 	.seat small,
 	.seat span {
@@ -1767,6 +2113,85 @@
 		font-size: 0.86rem;
 		font-weight: 760;
 		line-height: 1.35;
+	}
+
+	.auth-loader {
+		display: grid;
+		gap: 12px;
+		border: 1px solid rgba(229, 201, 118, 0.18);
+		border-radius: 10px;
+		padding: 12px;
+		background: rgba(8, 10, 8, 0.48);
+	}
+
+	.skeleton-cards {
+		display: flex;
+		justify-content: center;
+		min-height: 58px;
+	}
+
+	.skeleton-cards span {
+		width: 40px;
+		aspect-ratio: 0.7;
+		margin-left: -8px;
+		border: 1px solid rgba(248, 242, 228, 0.38);
+		border-radius: 7px;
+		background:
+			linear-gradient(110deg, transparent 0 34%, rgba(255, 255, 255, 0.45) 46%, transparent 58%),
+			linear-gradient(145deg, rgba(248, 242, 228, 0.86), rgba(205, 197, 177, 0.72));
+		background-size:
+			220% 100%,
+			auto;
+		box-shadow: 0 9px 18px rgba(0, 0, 0, 0.16);
+		transform: rotate(calc((var(--card-index, 0) - 1) * 8deg));
+		animation: skeleton-sweep 1.3s linear infinite;
+	}
+
+	.skeleton-cards span:nth-child(1) {
+		--card-index: 0;
+	}
+
+	.skeleton-cards span:nth-child(2) {
+		--card-index: 1;
+	}
+
+	.skeleton-cards span:nth-child(3) {
+		--card-index: 2;
+	}
+
+	.skeleton-copy {
+		display: grid;
+		gap: 8px;
+	}
+
+	.skeleton-copy span,
+	.friend-skeleton i,
+	.friend-skeleton b,
+	.friend-skeleton > article > span {
+		position: relative;
+		overflow: hidden;
+		border-radius: 999px;
+		background: rgba(248, 242, 228, 0.1);
+	}
+
+	.skeleton-copy span::after,
+	.friend-skeleton i::after,
+	.friend-skeleton b::after,
+	.friend-skeleton > article > span::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(90deg, transparent, rgba(229, 201, 118, 0.22), transparent);
+		transform: translateX(-100%);
+		animation: shimmer 1.2s linear infinite;
+	}
+
+	.skeleton-copy span {
+		height: 10px;
+	}
+
+	.skeleton-copy span:last-child {
+		width: 68%;
 	}
 
 	.felt {
@@ -2215,6 +2640,66 @@
 		gap: 12px;
 	}
 
+	@keyframes auth-float-card {
+		0% {
+			transform: translate3d(0, 0, 0) rotate(-14deg);
+		}
+		100% {
+			transform: translate3d(16px, -18px, 0) rotate(-7deg);
+		}
+	}
+
+	@keyframes auth-float-chip {
+		0% {
+			transform: translate3d(0, 0, 0) scale(1);
+		}
+		100% {
+			transform: translate3d(-12px, 14px, 0) scale(1.04);
+		}
+	}
+
+	@keyframes suit-rise {
+		0% {
+			transform: translate(var(--suit-x), var(--suit-y)) rotate(-10deg);
+		}
+		100% {
+			transform: translate(calc(var(--suit-x) + 4px), calc(var(--suit-y) - 3px)) rotate(8deg);
+		}
+	}
+
+	@keyframes panel-fade {
+		from {
+			opacity: 0;
+		}
+	}
+
+	@keyframes panel-pop {
+		from {
+			opacity: 0;
+			transform: translateY(-8px) scale(0.98);
+		}
+	}
+
+	@keyframes skeleton-sweep {
+		to {
+			background-position:
+				-120% 0,
+				0 0;
+		}
+	}
+
+	@keyframes shimmer {
+		to {
+			transform: translateX(100%);
+		}
+	}
+
+	@keyframes mini-card-bob {
+		to {
+			transform: translateY(-5px) rotate(3deg);
+		}
+	}
+
 	@keyframes pile-enter {
 		from {
 			opacity: 0;
@@ -2296,6 +2781,17 @@
 			border-radius: 8px;
 		}
 
+		.header-actions {
+			display: grid;
+			grid-template-columns: 1fr;
+			width: 100%;
+		}
+
+		.friend-trigger {
+			justify-content: center;
+			border-radius: 8px;
+		}
+
 		.brand-logo {
 			width: 44px;
 			border-radius: 10px;
@@ -2319,18 +2815,21 @@
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 
-		.friend-search,
-		.friend-columns {
+		.friend-finder {
 			grid-template-columns: 1fr;
 		}
 
-		.friend-list article {
-			grid-template-columns: 36px minmax(0, 1fr);
+		.friend-layer {
+			align-items: end;
+			justify-items: center;
+			padding: 10px;
 		}
 
-		.friend-list .tiny-action {
-			grid-column: span 1;
+		.friend-panel {
 			width: 100%;
+			max-height: min(78vh, 620px);
+			overflow-y: auto;
+			transform-origin: bottom center;
 		}
 
 		.table-actions {
