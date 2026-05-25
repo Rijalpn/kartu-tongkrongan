@@ -20,24 +20,6 @@
 		heart: 'Heart',
 		spade: 'Spade'
 	};
-
-	const pipCountByRank: Record<Card['rank'], number> = {
-		'3': 3,
-		'4': 4,
-		'5': 5,
-		'6': 6,
-		'7': 6,
-		'8': 6,
-		'9': 6,
-		'10': 6,
-		J: 1,
-		Q: 1,
-		K: 1,
-		A: 1,
-		'2': 2
-	};
-
-	let pips = $derived(Array.from({ length: pipCountByRank[card.rank] }, (_, index) => index));
 </script>
 
 <span
@@ -53,11 +35,7 @@
 	</span>
 	<span class="center" aria-hidden="true">
 		<span class="rank-shadow">{card.rank}</span>
-		<span class="pip-grid">
-			{#each pips as index (`${card.rank}-${card.suit}-${index}`)}
-				<i>{suitGlyph[card.suit]}</i>
-			{/each}
-		</span>
+		<span class="center-suit">{suitGlyph[card.suit]}</span>
 	</span>
 	<span class="corner bottom">
 		<strong>{card.rank}</strong>
@@ -169,26 +147,11 @@
 		line-height: 1;
 	}
 
-	.pip-grid {
+	.center-suit {
 		position: relative;
 		z-index: 1;
-		display: grid;
-		grid-template-columns: repeat(2, 1fr);
-		gap: 2px 7px;
-		width: 42%;
-		justify-items: center;
-		font-size: 1.15rem;
+		font-size: 2.15rem;
 		line-height: 1;
-	}
-
-	.pip-grid i {
-		font-style: normal;
-	}
-
-	.pip-grid i:only-child,
-	.pip-grid i:first-child:nth-last-child(1) {
-		grid-column: 1 / -1;
-		font-size: 2.1rem;
 	}
 
 	.mini .corner {
@@ -213,9 +176,8 @@
 		font-size: 2.6rem;
 	}
 
-	.mini .pip-grid {
-		gap: 1px 5px;
-		font-size: 0.92rem;
+	.mini .center-suit {
+		font-size: 1.7rem;
 	}
 
 	@media (max-width: 720px) {
@@ -242,9 +204,8 @@
 			font-size: 2.8rem;
 		}
 
-		.pip-grid {
-			gap: 1px 5px;
-			font-size: 0.86rem;
+		.center-suit {
+			font-size: 1.55rem;
 		}
 	}
 </style>

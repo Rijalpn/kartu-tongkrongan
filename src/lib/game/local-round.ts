@@ -338,11 +338,13 @@ function completeNormalRound(state: LocalGameState): LocalGameState {
 	});
 	const winner = rankLocalPlayers(scoredPlayers)[0];
 	const matchOver = winner.score >= state.targetScore;
+	const order = rankLocalPlayers(scoredPlayers).map((player) => player.id);
 
 	return pushLog(
 		{
 			...state,
 			players: scoredPlayers,
+			order,
 			finishOrder: finalFinishOrder,
 			roundOver: true,
 			matchOver,

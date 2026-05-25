@@ -21,6 +21,9 @@
 	import { TARGET_PRESETS } from '$lib/game/scoring';
 	import type { Card } from '$lib/game/types';
 
+	type ScreenMode = 'setup' | 'table';
+	type DrawerMode = 'standings' | 'log' | null;
+
 	const playerCountOptions = [3, 4] as const;
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
@@ -40,6 +43,8 @@
 	let selectedCodes = $state<string[]>([]);
 	let activeScenarioId = $state<LocalScenarioId | null>(null);
 	let isDealing = $state(false);
+	let screenMode = $state<ScreenMode>('setup');
+	let drawerMode = $state<DrawerMode>(null);
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selectedCards = $derived(
@@ -48,6 +53,11 @@
 	let selectedCombo = $derived(evaluateCombo(selectedCards));
 	let selectedCanPlay = $derived(canBeat(game.table.combo, selectedCombo));
 	let rankedPlayers = $derived(rankLocalPlayers(game.players));
+	let orderedPlayers = $derived(
+		game.order
+			.map((playerId) => game.players.find((player) => player.id === playerId))
+			.filter((player): player is LocalPlayer => Boolean(player))
+	);
 	let tableHistory = $derived(game.table.history);
 	let tableOwner = $derived(
 		game.table.playedById
@@ -117,7 +127,7 @@
 		}, 920);
 	}
 
-	function handleNewMatch(nextPlayerCount = playerCount, nextTarget = target) {
+	function resetLocalGame(nextPlayerCount = playerCount, nextTarget = target) {
 		if (isDealing) {
 			return;
 		}
@@ -127,14 +137,30 @@
 		game = createInitialLocalGame({ playerCount: nextPlayerCount, targetScore: nextTarget });
 		selectedCodes = [];
 		activeScenarioId = null;
+		drawerMode = null;
 	}
 
 	function setTarget(nextTarget: number) {
-		handleNewMatch(playerCount, nextTarget);
+		resetLocalGame(playerCount, nextTarget);
 	}
 
 	function setPlayerCount(nextPlayerCount: 3 | 4) {
-		handleNewMatch(nextPlayerCount, target);
+		resetLocalGame(nextPlayerCount, target);
+	}
+
+	function startRoom() {
+		resetLocalGame(playerCount, target);
+		screenMode = 'table';
+	}
+
+	function backToSetup() {
+		if (isDealing) {
+			return;
+		}
+
+		screenMode = 'setup';
+		drawerMode = null;
+		selectedCodes = [];
 	}
 
 	function handleScenario(scenarioId: LocalScenarioId) {
@@ -147,6 +173,8 @@
 		playerCount = loaded.state.players.length as 3 | 4;
 		selectedCodes = loaded.selectedCardCodes;
 		activeScenarioId = loaded.scenario.id;
+		screenMode = 'table';
+		drawerMode = null;
 	}
 
 	function playerStatus(player: LocalPlayer): string {
@@ -176,6 +204,29 @@
 		return `${index}-${play.playedById}-${play.cards.map(cardCode).join('-')}`;
 	}
 
+	function seatStyle(index: number, total: number): string {
+		const positions =
+			total === 3
+				? [
+						{ column: '1', row: '1', justify: 'start', align: 'start' },
+						{ column: '2', row: '1', justify: 'end', align: 'start' },
+						{ column: '1 / 3', row: '2', justify: 'center', align: 'end' }
+					]
+				: [
+						{ column: '1', row: '1', justify: 'start', align: 'start' },
+						{ column: '2', row: '1', justify: 'end', align: 'start' },
+						{ column: '2', row: '2', justify: 'end', align: 'end' },
+						{ column: '1', row: '2', justify: 'start', align: 'end' }
+					];
+		const position = positions[index] ?? positions[0];
+
+		return `--seat-order: ${index}; grid-column: ${position.column}; grid-row: ${position.row}; justify-self: ${position.justify}; align-self: ${position.align};`;
+	}
+
+	function openDrawer(nextDrawerMode: Exclude<DrawerMode, null>) {
+		drawerMode = drawerMode === nextDrawerMode ? null : nextDrawerMode;
+	}
+
 	function dealStyle(index: number): string {
 		const targetPosition = dealTargets[index] ?? dealTargets[0];
 
@@ -191,24 +242,113 @@
 	/>
 </svelte:head>
 
-<main class:dealing={isDealing} class="playtest-shell">
-	<section class="game-zone" aria-label="Local test table">
-		<header class="topbar">
+{#if screenMode === 'setup'}
+	<main class="setup-shell">
+		<section class="setup-board" aria-label="Room setup">
+			<div class="brand-lockup setup-brand">
+				<span class="mark">KT</span>
+				<div>
+					<p class="eyebrow">Local Prototype</p>
+					<h1>Kartu Tongkrongan</h1>
+				</div>
+			</div>
+
+			<div class="setup-grid">
+				<section class="setup-panel" aria-label="Room settings">
+					<div class="setup-block">
+						<p class="control-label">Players</p>
+						<div class="segmented">
+							{#each playerCountOptions as option (option)}
+								<button
+									class:chosen={playerCount === option}
+									type="button"
+									onclick={() => setPlayerCount(option)}
+								>
+									{option}
+								</button>
+							{/each}
+						</div>
+					</div>
+
+					<div class="setup-block">
+						<p class="control-label">Target poin</p>
+						<div class="segmented">
+							{#each TARGET_PRESETS as preset (preset)}
+								<button
+									class:chosen={target === preset}
+									type="button"
+									onclick={() => setTarget(preset)}
+								>
+									{preset}
+								</button>
+							{/each}
+						</div>
+						<input
+							aria-label="Custom target poin"
+							min="10"
+							step="5"
+							type="number"
+							value={target}
+							onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
+						/>
+					</div>
+
+					<button type="button" class="primary start-button" onclick={startRoom}>Start room</button>
+				</section>
+
+				<section class="setup-panel" aria-label="Rule test scenarios">
+					<div class="scenario-block">
+						<div>
+							<p class="control-label">Scenario loader</p>
+							{#if activeScenario}
+								<small>{activeScenario.summary}</small>
+							{:else}
+								<small>Local shortcuts for rule testing.</small>
+							{/if}
+						</div>
+						<div class="scenario-grid">
+							{#each LOCAL_SCENARIOS as scenario (scenario.id)}
+								<button
+									class:chosen={activeScenarioId === scenario.id}
+									type="button"
+									onclick={() => handleScenario(scenario.id)}
+								>
+									{scenario.label}
+								</button>
+							{/each}
+						</div>
+					</div>
+				</section>
+			</div>
+		</section>
+	</main>
+{:else}
+	<main class:dealing={isDealing} class="table-shell">
+		<header class="topbar table-topbar">
 			<div>
 				<p class="eyebrow">Local Test Table</p>
 				<h1>Kartu Tongkrongan</h1>
 			</div>
-			<div class="round-pill">Round {game.roundNumber}</div>
+			<div class="table-actions" aria-label="Match panels">
+				<button type="button" class="icon-button" onclick={() => openDrawer('standings')}
+					>Rank</button
+				>
+				<button type="button" class="icon-button" onclick={() => openDrawer('log')}>Log</button>
+				<button disabled={isDealing} type="button" class="icon-button" onclick={backToSetup}>
+					Room
+				</button>
+				<div class="round-pill">Round {game.roundNumber}</div>
+			</div>
 		</header>
 
 		<section class="felt" aria-label="Meja permainan">
 			<div class="turn-ring" aria-label="Urutan giliran">
-				{#each game.players as player, index (player.id)}
+				{#each orderedPlayers as player, index (player.id)}
 					<article
 						class:active={player.id === game.activePlayerId && !game.roundOver}
 						class:finished={player.finished}
 						class="seat"
-						style={`--seat-order: ${index}`}
+						style={seatStyle(index, orderedPlayers.length)}
 					>
 						<span class="seat-status"><i></i>{playerStatus(player)}</span>
 						<strong>{player.name}</strong>
@@ -257,7 +397,7 @@
 						<span></span>
 						<span></span>
 					</div>
-					{#each game.players as player, index (player.id)}
+					{#each orderedPlayers as player, index (player.id)}
 						<span class="deal-card" style={dealStyle(index)}></span>
 					{/each}
 					<strong>Shuffling deck</strong>
@@ -319,126 +459,98 @@
 						class="secondary"
 						onclick={handleNextRound}
 					>
-						Next round
+						Next
 					</button>
 				</div>
 			</div>
 		</section>
-	</section>
 
-	<aside class="control-zone" aria-label="Testing controls">
-		<div class="brand-lockup">
-			<span class="mark">KT</span>
-			<div>
-				<strong>Prototype</strong>
-				<small>{playerCount} players / target {target}</small>
+		{#if drawerMode}
+			<div class="drawer-backdrop">
+				<button
+					type="button"
+					class="drawer-dismiss"
+					aria-label="Close panel"
+					onclick={() => (drawerMode = null)}
+				></button>
+				<div
+					class="match-drawer"
+					aria-label={drawerMode === 'standings' ? 'Standings' : 'Log'}
+					aria-modal="true"
+					role="dialog"
+				>
+					<header>
+						<h2>{drawerMode === 'standings' ? 'Standings' : 'Log'}</h2>
+						<button type="button" class="icon-button" onclick={() => (drawerMode = null)}
+							>Close</button
+						>
+					</header>
+
+					{#if drawerMode === 'standings'}
+						<div class="standings">
+							{#each rankedPlayers as player, index (player.id)}
+								<article class:winner={game.matchWinnerId === player.id}>
+									<span>{index + 1}</span>
+									<div>
+										<strong>{player.name}</strong>
+										<small>{player.title}</small>
+									</div>
+									<b>{player.score}</b>
+								</article>
+							{/each}
+						</div>
+					{:else}
+						<div class="log-panel">
+							{#each game.log as item, index (`${index}-${item}`)}
+								<p>{item}</p>
+							{/each}
+						</div>
+					{/if}
+				</div>
 			</div>
-		</div>
-
-		<div class="setup-block">
-			<p class="control-label">Players</p>
-			<div class="segmented">
-				{#each playerCountOptions as option (option)}
-					<button
-						class:chosen={playerCount === option}
-						disabled={isDealing}
-						type="button"
-						onclick={() => setPlayerCount(option)}
-					>
-						{option}
-					</button>
-				{/each}
-			</div>
-		</div>
-
-		<div class="setup-block">
-			<p class="control-label">Target poin</p>
-			<div class="segmented">
-				{#each TARGET_PRESETS as preset (preset)}
-					<button
-						class:chosen={target === preset}
-						disabled={isDealing}
-						type="button"
-						onclick={() => setTarget(preset)}
-					>
-						{preset}
-					</button>
-				{/each}
-			</div>
-			<input
-				aria-label="Custom target poin"
-				min="10"
-				step="5"
-				type="number"
-				value={target}
-				disabled={isDealing}
-				onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
-			/>
-		</div>
-
-		<div class="scenario-block">
-			<div>
-				<p class="control-label">Scenario loader</p>
-				{#if activeScenario}
-					<small>{activeScenario.summary}</small>
-				{:else}
-					<small>Load rare rule states without waiting for random cards.</small>
-				{/if}
-			</div>
-			<div class="scenario-grid">
-				{#each LOCAL_SCENARIOS as scenario (scenario.id)}
-					<button
-						class:chosen={activeScenarioId === scenario.id}
-						disabled={isDealing}
-						type="button"
-						onclick={() => handleScenario(scenario.id)}
-					>
-						{scenario.label}
-					</button>
-				{/each}
-			</div>
-		</div>
-
-		<div class="standings">
-			{#each rankedPlayers as player, index (player.id)}
-				<article class:winner={game.matchWinnerId === player.id}>
-					<span>{index + 1}</span>
-					<div>
-						<strong>{player.name}</strong>
-						<small>{player.title}</small>
-					</div>
-					<b>{player.score}</b>
-				</article>
-			{/each}
-		</div>
-
-		<div class="actions">
-			<button disabled={isDealing} type="button" class="primary" onclick={() => handleNewMatch()}
-				>New match</button
-			>
-		</div>
-
-		<div class="log-panel">
-			<h2>Log</h2>
-			{#each game.log as item, index (`${index}-${item}`)}
-				<p>{item}</p>
-			{/each}
-		</div>
-	</aside>
-</main>
+		{/if}
+	</main>
+{/if}
 
 <style>
-	.playtest-shell {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(320px, 390px);
-		gap: 26px;
+	.setup-shell,
+	.table-shell {
 		min-height: 100vh;
-		padding: 22px;
+		padding: 18px;
 	}
 
-	.game-zone,
-	.control-zone {
-		min-width: 0;
+	.setup-shell {
+		display: grid;
+		place-items: center;
+	}
+
+	.setup-board {
+		display: grid;
+		width: min(920px, 100%);
+		gap: 20px;
+	}
+
+	.setup-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 0.95fr) minmax(280px, 1.05fr);
+		gap: 16px;
+	}
+
+	.setup-panel,
+	.hand-panel,
+	.match-drawer {
+		border: 1px solid rgba(248, 242, 228, 0.14);
+		border-radius: 12px;
+		background:
+			linear-gradient(145deg, rgba(20, 20, 15, 0.82), rgba(12, 16, 12, 0.58)), rgba(14, 13, 9, 0.44);
+		box-shadow: 0 18px 36px rgba(0, 0, 0, 0.16);
+	}
+
+	.setup-panel {
+		display: grid;
+		align-content: start;
+		gap: 18px;
+		padding: 16px;
 	}
 
 	.topbar {
@@ -447,6 +559,11 @@
 		justify-content: space-between;
 		gap: 16px;
 		margin-bottom: 16px;
+	}
+
+	.table-topbar {
+		margin-inline: auto;
+		max-width: 1440px;
 	}
 
 	.eyebrow {
@@ -473,20 +590,38 @@
 		line-height: 1.1;
 	}
 
-	.round-pill {
+	.table-actions {
+		display: flex;
+		align-items: center;
+		justify-content: end;
+		gap: 8px;
+	}
+
+	.round-pill,
+	.icon-button {
 		border: 1px solid rgba(248, 242, 228, 0.22);
 		border-radius: 999px;
-		padding: 10px 15px;
 		background: rgba(18, 17, 13, 0.54);
 		color: #f8f2e4;
 		font-weight: 950;
 		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 	}
 
+	.round-pill {
+		padding: 10px 15px;
+	}
+
+	.icon-button {
+		min-height: 40px;
+		padding: 0 13px;
+	}
+
 	.felt {
 		position: relative;
 		display: grid;
+		width: min(1440px, 100%);
 		min-height: 545px;
+		margin-inline: auto;
 		overflow: hidden;
 		border: 1px solid rgba(248, 242, 228, 0.2);
 		border-radius: 18px;
@@ -573,7 +708,6 @@
 
 	.seat span,
 	.seat small,
-	.brand-lockup small,
 	.standings small,
 	.combo-readout span {
 		color: rgba(248, 242, 228, 0.7);
@@ -595,10 +729,10 @@
 	.center-pile {
 		z-index: 1;
 		display: grid;
-		width: min(720px, calc(100vw - 96px));
+		width: min(720px, calc(100vw - 72px));
 		justify-items: center;
 		gap: 10px;
-		padding: 30px;
+		padding: 34px 24px;
 		text-align: center;
 	}
 
@@ -771,13 +905,9 @@
 	}
 
 	.hand-panel {
-		margin-top: 16px;
-		border: 1px solid rgba(248, 242, 228, 0.14);
-		border-radius: 12px;
+		width: min(1440px, 100%);
+		margin: 14px auto 0;
 		padding: 14px;
-		background:
-			linear-gradient(145deg, rgba(20, 20, 15, 0.78), rgba(12, 16, 12, 0.54)), rgba(14, 13, 9, 0.42);
-		box-shadow: 0 18px 36px rgba(0, 0, 0, 0.16);
 		transition: opacity 160ms ease;
 	}
 
@@ -811,7 +941,7 @@
 	.hand-scroll {
 		overflow-x: auto;
 		overflow-y: hidden;
-		padding: 14px 0 18px;
+		padding: 20px 2px 18px;
 		scrollbar-width: thin;
 	}
 
@@ -830,13 +960,13 @@
 		display: flex;
 		min-width: max-content;
 		align-items: end;
-		padding-left: 38px;
+		gap: 8px;
+		padding-inline: 6px;
 	}
 
 	.card-button {
 		width: 78px;
 		height: 109px;
-		margin-left: -38px;
 		border: 0;
 		padding: 0;
 		background: transparent;
@@ -875,8 +1005,7 @@
 		line-height: 1.35;
 	}
 
-	.move-actions,
-	.actions {
+	.move-actions {
 		display: grid;
 		grid-auto-flow: column;
 		gap: 8px;
@@ -915,18 +1044,14 @@
 		color: #f8f2e4;
 	}
 
-	.control-zone {
-		display: flex;
-		flex-direction: column;
-		gap: 18px;
-		border-left: 1px solid rgba(248, 242, 228, 0.12);
-		padding-left: 24px;
-	}
-
 	.brand-lockup {
 		display: flex;
 		align-items: center;
 		gap: 12px;
+	}
+
+	.setup-brand {
+		align-items: end;
 	}
 
 	.mark {
@@ -940,6 +1065,10 @@
 		font-weight: 950;
 	}
 
+	.setup-brand .mark {
+		width: 56px;
+	}
+
 	.setup-block {
 		display: grid;
 		gap: 10px;
@@ -948,10 +1077,6 @@
 	.scenario-block {
 		display: grid;
 		gap: 10px;
-		border: 1px solid rgba(248, 242, 228, 0.12);
-		border-radius: 8px;
-		padding: 12px;
-		background: rgba(14, 13, 9, 0.3);
 	}
 
 	.scenario-block small {
@@ -1007,6 +1132,11 @@
 		font-weight: 850;
 	}
 
+	.start-button {
+		width: 100%;
+		min-height: 48px;
+	}
+
 	.standings,
 	.log-panel {
 		display: grid;
@@ -1051,10 +1181,6 @@
 		white-space: nowrap;
 	}
 
-	.actions {
-		grid-auto-flow: row;
-	}
-
 	.log-panel {
 		border-top: 1px solid rgba(248, 242, 228, 0.1);
 		padding-top: 14px;
@@ -1067,6 +1193,48 @@
 		color: rgba(248, 242, 228, 0.74);
 		font-size: 0.86rem;
 		line-height: 1.35;
+	}
+
+	.drawer-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 20;
+		display: grid;
+		place-items: end;
+		background: rgba(7, 9, 7, 0.56);
+		padding: 16px;
+	}
+
+	.drawer-dismiss {
+		position: absolute;
+		inset: 0;
+		min-height: 0;
+		border: 0;
+		border-radius: 0;
+		padding: 0;
+		background: transparent;
+	}
+
+	.drawer-dismiss:hover {
+		transform: none;
+	}
+
+	.match-drawer {
+		position: relative;
+		z-index: 1;
+		display: grid;
+		width: min(380px, 100%);
+		max-height: min(620px, calc(100vh - 32px));
+		gap: 12px;
+		overflow-y: auto;
+		padding: 14px;
+	}
+
+	.match-drawer header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
 	}
 
 	@keyframes pile-enter {
@@ -1124,24 +1292,35 @@
 	}
 
 	@media (max-width: 1080px) {
-		.playtest-shell {
-			grid-template-columns: 1fr;
-			padding: 16px;
-		}
-
-		.control-zone {
-			border-left: 0;
-			border-top: 1px solid rgba(248, 242, 228, 0.12);
-			padding: 18px 0 0;
-		}
-
 		.center-pile {
 			width: min(720px, calc(100vw - 48px));
 		}
 	}
 
 	@media (max-width: 680px) {
-		.topbar,
+		.setup-shell,
+		.table-shell {
+			padding: 10px;
+		}
+
+		.setup-grid {
+			grid-template-columns: 1fr;
+		}
+
+		.setup-board {
+			align-self: start;
+			padding-top: 8px;
+		}
+
+		.setup-brand {
+			align-items: center;
+		}
+
+		.setup-brand .mark {
+			width: 48px;
+		}
+
+		.table-topbar,
 		.hand-header,
 		.movebar {
 			align-items: start;
@@ -1153,12 +1332,21 @@
 			font-size: 1.68rem;
 		}
 
+		.table-actions {
+			display: grid;
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+			width: 100%;
+		}
+
+		.icon-button,
 		.round-pill {
+			min-width: 0;
 			padding: 8px 12px;
+			text-align: center;
 		}
 
 		.felt {
-			min-height: 530px;
+			min-height: 470px;
 			border-radius: 12px;
 		}
 
@@ -1184,7 +1372,7 @@
 		.center-pile {
 			width: 100%;
 			max-width: 100%;
-			padding: 120px 10px 92px;
+			padding: 112px 8px 86px;
 		}
 
 		.pile-track {
@@ -1218,18 +1406,33 @@
 		}
 
 		.card-button {
-			width: 59px;
-			height: 83px;
-			margin-left: -26px;
+			width: 62px;
+			height: 87px;
 		}
 
 		.hand {
-			padding-left: 26px;
+			gap: 8px;
+			padding-inline: 4px;
+		}
+
+		.hand-scroll {
+			padding-top: 18px;
+			padding-bottom: 14px;
 		}
 
 		.deck-stack,
 		.deal-card {
 			width: 58px;
+		}
+
+		.drawer-backdrop {
+			align-items: end;
+			padding: 10px;
+		}
+
+		.match-drawer {
+			width: 100%;
+			max-height: 70vh;
 		}
 	}
 

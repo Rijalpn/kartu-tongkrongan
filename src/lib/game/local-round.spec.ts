@@ -156,6 +156,26 @@ describe('local gameplay prototype flow', () => {
 		expect(result.state.finishOrder).toEqual(['p1', 'p2', 'p3']);
 		expect(result.state.players.map((testPlayer) => testPlayer.score)).toEqual([3, 2, 1]);
 	});
+
+	it('reorders the next clockwise table by score after round scoring', () => {
+		const state = makeState({
+			activePlayerId: 'p3',
+			finishOrder: ['p2'],
+			table: table([card('3', 'diamond')], 'p2'),
+			players: [
+				player('p1', [card('5', 'diamond')]),
+				player('p2', [], true),
+				player('p3', [card('4', 'diamond')])
+			]
+		});
+
+		const result = playCards(state, 'p3', [card('4', 'diamond')]);
+
+		expect(result.ok).toBe(true);
+		expect(result.state.roundOver).toBe(true);
+		expect(result.state.finishOrder).toEqual(['p2', 'p3', 'p1']);
+		expect(result.state.order).toEqual(['p2', 'p3', 'p1']);
+	});
 });
 
 function makeState(overrides: Partial<LocalGameState>): LocalGameState {
