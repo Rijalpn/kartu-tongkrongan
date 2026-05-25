@@ -38,6 +38,8 @@
 <style>
 	.card-face {
 		position: relative;
+		display: block;
+		flex: 0 0 auto;
 		aspect-ratio: 5 / 7;
 		width: 74px;
 		border: 1px solid rgba(24, 22, 18, 0.22);
