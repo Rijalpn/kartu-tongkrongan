@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import CardFace from '$lib/components/CardFace.svelte';
 	import { cardCode } from '$lib/game/cards';
 	import { canBeat, evaluateCombo } from '$lib/game/hands';
@@ -22,6 +23,8 @@
 	type RoomStatus = 'Lobby' | 'Playing';
 
 	type UserProfile = {
+		id: string;
+		email: string;
 		username: string;
 		avatar: string;
 		title: string;
@@ -61,6 +64,11 @@
 		status: 'incoming' | 'sent';
 	};
 
+	type AuthResponse = {
+		user?: UserProfile | null;
+		error?: string;
+	};
+
 	const playerCountOptions = [3, 4] as const;
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
@@ -80,6 +88,7 @@
 	let authConfirmPassword = $state('');
 	let authName = $state('');
 	let authError = $state('');
+	let authLoading = $state(false);
 	let profile = $state<UserProfile | null>(null);
 
 	let target = $state(initialTarget);
@@ -156,11 +165,28 @@
 		drawerMode === 'standings' ? 'Standings' : drawerMode === 'room' ? 'Room info' : 'Log'
 	);
 
-	function submitAuth() {
+	onMount(() => {
+		void restoreSession();
+	});
+
+	async function restoreSession() {
+		const result = await callAuth('/api/auth/me');
+
+		if (result.user) {
+			profile = result.user;
+			screenMode = 'home';
+		}
+	}
+
+	async function submitAuth() {
+		if (authLoading) {
+			return;
+		}
+
 		authError = '';
 
 		if (authMode === 'login') {
-			submitLogin();
+			await submitLogin();
 			return;
 		}
 
@@ -169,7 +195,7 @@
 			return;
 		}
 
-		submitUsername();
+		await submitUsername();
 	}
 
 	function submitRegisterCredentials() {
@@ -194,7 +220,7 @@
 		authError = '';
 	}
 
-	function submitLogin() {
+	async function submitLogin() {
 		const email = authEmail.trim().toLowerCase();
 
 		if (!isValidEmail(email)) {
@@ -207,15 +233,22 @@
 			return;
 		}
 
-		const username =
-			email
-				.split('@')[0]
-				?.replace(/[^a-z0-9_]/gi, '')
-				.slice(0, 18) || 'Player';
-		setProfile(username);
+		authLoading = true;
+		const result = await callAuth('/api/auth/login', {
+			method: 'POST',
+			body: JSON.stringify({ email, password: authPassword })
+		});
+		authLoading = false;
+
+		if (result.error || !result.user) {
+			authError = result.error ?? 'Login gagal.';
+			return;
+		}
+
+		setProfile(result.user);
 	}
 
-	function submitUsername() {
+	async function submitUsername() {
 		const username = authName.trim().replace(/\s+/g, ' ');
 
 		if (username.length < 3) {
@@ -223,18 +256,50 @@
 			return;
 		}
 
-		setProfile(username);
+		authLoading = true;
+		const result = await callAuth('/api/auth/register', {
+			method: 'POST',
+			body: JSON.stringify({
+				email: authEmail.trim().toLowerCase(),
+				password: authPassword,
+				username
+			})
+		});
+		authLoading = false;
+
+		if (result.error || !result.user) {
+			authError = result.error ?? 'Register gagal.';
+			return;
+		}
+
+		setProfile(result.user);
 	}
 
-	function setProfile(username: string) {
-		profile = {
-			username,
-			avatar: avatarForName(username),
-			title: 'Unranked',
-			gamesPlayed: 0
-		};
+	function setProfile(user: UserProfile) {
+		profile = user;
 		authError = '';
 		screenMode = 'home';
+	}
+
+	async function callAuth(path: string, init?: RequestInit): Promise<AuthResponse> {
+		try {
+			const response = await fetch(path, {
+				...init,
+				headers: {
+					'content-type': 'application/json',
+					...(init?.headers ?? {})
+				}
+			});
+			const result = (await response.json().catch(() => ({}))) as AuthResponse;
+
+			if (!response.ok) {
+				return { error: result.error ?? 'Server auth belum siap.' };
+			}
+
+			return result;
+		} catch {
+			return { error: 'Koneksi auth gagal.' };
+		}
 	}
 
 	function switchAuthMode(nextAuthMode: AuthMode) {
@@ -256,7 +321,8 @@
 		return initials || `P${(index % 4) + 1}`;
 	}
 
-	function logout() {
+	async function logout() {
+		await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
 		profile = null;
 		authName = '';
 		authEmail = '';
@@ -726,12 +792,14 @@
 					<p class="form-error">{authError}</p>
 				{/if}
 
-				<button class="primary start-button" type="submit">
-					{authMode === 'login'
-						? 'Masuk'
-						: registerStep === 'credentials'
-							? 'Register'
-							: 'Buat username'}
+				<button class="primary start-button" disabled={authLoading} type="submit">
+					{authLoading
+						? 'Memproses...'
+						: authMode === 'login'
+							? 'Masuk'
+							: registerStep === 'credentials'
+								? 'Register'
+								: 'Buat username'}
 				</button>
 			</form>
 		</section>

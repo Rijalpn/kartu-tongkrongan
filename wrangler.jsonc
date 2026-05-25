@@ -3,5 +3,12 @@
 	"name": "clash-deck",
 	"compatibility_date": "2026-05-24",
 	"compatibility_flags": ["nodejs_compat"],
-	"pages_build_output_dir": ".svelte-kit/cloudflare"
+	"pages_build_output_dir": ".svelte-kit/cloudflare",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "clash-deck-db",
+			"database_id": "49b88ba5-ba46-4b74-9559-1a8681c31193"
+		}
+	]
 }
