@@ -3,6 +3,11 @@
 	import { cardCode } from '$lib/game/cards';
 	import { canBeat, evaluateCombo } from '$lib/game/hands';
 	import {
+		LOCAL_SCENARIOS,
+		loadLocalScenario,
+		type LocalScenarioId
+	} from '$lib/game/local-scenarios';
+	import {
 		comboLabel,
 		createInitialLocalGame,
 		getActivePlayer,
@@ -31,6 +36,7 @@
 		createInitialLocalGame({ playerCount: initialPlayerCount, targetScore: initialTarget })
 	);
 	let selectedCodes = $state<string[]>([]);
+	let activeScenarioId = $state<LocalScenarioId | null>(null);
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selectedCards = $derived(
@@ -53,6 +59,9 @@
 	);
 	let canPlaySelection = $derived(
 		selectedCards.length > 0 && selectedCanPlay && !game.roundOver && !game.matchOver
+	);
+	let activeScenario = $derived(
+		activeScenarioId ? LOCAL_SCENARIOS.find((scenario) => scenario.id === activeScenarioId) : null
 	);
 
 	function toggleCard(card: Card) {
@@ -91,6 +100,7 @@
 		target = nextTarget;
 		game = createInitialLocalGame({ playerCount: nextPlayerCount, targetScore: nextTarget });
 		selectedCodes = [];
+		activeScenarioId = null;
 	}
 
 	function setTarget(nextTarget: number) {
@@ -99,6 +109,14 @@
 
 	function setPlayerCount(nextPlayerCount: 3 | 4) {
 		handleNewMatch(nextPlayerCount, target);
+	}
+
+	function handleScenario(scenarioId: LocalScenarioId) {
+		const loaded = loadLocalScenario(scenarioId, target);
+		game = loaded.state;
+		playerCount = loaded.state.players.length as 3 | 4;
+		selectedCodes = loaded.selectedCardCodes;
+		activeScenarioId = loaded.scenario.id;
 	}
 
 	function playerStatus(player: LocalPlayer): string {
@@ -260,6 +278,28 @@
 				value={target}
 				onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
 			/>
+		</div>
+
+		<div class="scenario-block">
+			<div>
+				<p class="control-label">Scenario loader</p>
+				{#if activeScenario}
+					<small>{activeScenario.summary}</small>
+				{:else}
+					<small>Load rare rule states without waiting for random cards.</small>
+				{/if}
+			</div>
+			<div class="scenario-grid">
+				{#each LOCAL_SCENARIOS as scenario (scenario.id)}
+					<button
+						class:chosen={activeScenarioId === scenario.id}
+						type="button"
+						onclick={() => handleScenario(scenario.id)}
+					>
+						{scenario.label}
+					</button>
+				{/each}
+			</div>
 		</div>
 
 		<div class="standings">
@@ -617,6 +657,22 @@
 		gap: 10px;
 	}
 
+	.scenario-block {
+		display: grid;
+		gap: 10px;
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 8px;
+		padding: 12px;
+		background: rgba(14, 13, 9, 0.28);
+	}
+
+	.scenario-block small {
+		display: block;
+		margin-top: 4px;
+		color: rgba(248, 242, 228, 0.68);
+		line-height: 1.35;
+	}
+
 	.control-label {
 		font-weight: 900;
 	}
@@ -629,6 +685,27 @@
 
 	.setup-block:first-of-type .segmented {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.scenario-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.scenario-grid button {
+		min-height: 48px;
+		padding: 8px 10px;
+		background: rgba(248, 242, 228, 0.1);
+		color: #f8f2e4;
+		font-size: 0.84rem;
+		line-height: 1.1;
+		white-space: normal;
+	}
+
+	.scenario-grid .chosen {
+		background: #deb45c;
+		color: #171611;
 	}
 
 	input {
