@@ -26,6 +26,8 @@
 
 ## Phase 3: Realtime Private Rooms
 
+- Keep the public frontend flow production-shaped: username auth shell, main menu,
+  create room, join by room code, master-room settings, and room detail stats.
 - Move room state into a Cloudflare Durable Object.
 - Send each player only the cards they are allowed to see.
 - Add reconnect, ready state, turn timers, and server-side move validation.

@@ -48,8 +48,8 @@
 		position: relative;
 		display: block;
 		flex: 0 0 auto;
-		aspect-ratio: 5 / 7;
-		width: 76px;
+		width: var(--card-w, 76px);
+		height: calc(var(--card-w, 76px) * 1.4);
 		border: 1px solid rgba(24, 22, 18, 0.22);
 		border-radius: 10px;
 		background:
@@ -76,6 +76,10 @@
 			transform 160ms ease,
 			box-shadow 160ms ease,
 			filter 160ms ease;
+		-webkit-font-smoothing: antialiased;
+		backface-visibility: hidden;
+		contain: layout paint;
+		transform: translate3d(0, 0, 0);
 		will-change: transform;
 	}
 
@@ -97,7 +101,7 @@
 	}
 
 	.card-face.mini {
-		width: 60px;
+		--card-w: 60px;
 		border-radius: 8px;
 	}
 
@@ -133,6 +137,8 @@
 	.center {
 		position: relative;
 		display: grid;
+		width: 100%;
+		min-width: 0;
 		height: 100%;
 		overflow: hidden;
 		place-items: center;
@@ -150,7 +156,9 @@
 	.center-suit {
 		position: relative;
 		z-index: 1;
-		font-size: 2.15rem;
+		max-width: 86%;
+		overflow: hidden;
+		font-size: 1.95rem;
 		line-height: 1;
 	}
 
@@ -177,17 +185,17 @@
 	}
 
 	.mini .center-suit {
-		font-size: 1.7rem;
+		font-size: 1.48rem;
 	}
 
 	@media (max-width: 720px) {
 		.card-face {
-			width: 58px;
+			--card-w: 52px;
 			border-radius: 7px;
 		}
 
 		.card-face.mini {
-			width: 48px;
+			--card-w: 48px;
 		}
 
 		.corner {
@@ -205,7 +213,19 @@
 		}
 
 		.center-suit {
-			font-size: 1.55rem;
+			font-size: 1.32rem;
+		}
+	}
+
+	@supports (-webkit-touch-callout: none) {
+		@media (max-width: 720px) {
+			.card-face {
+				--card-w: 50px;
+			}
+
+			.card-face.selected {
+				transform: translate3d(0, -8px, 0);
+			}
 		}
 	}
 </style>

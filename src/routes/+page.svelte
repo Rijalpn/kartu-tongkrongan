@@ -3,11 +3,6 @@
 	import { cardCode } from '$lib/game/cards';
 	import { canBeat, evaluateCombo } from '$lib/game/hands';
 	import {
-		LOCAL_SCENARIOS,
-		loadLocalScenario,
-		type LocalScenarioId
-	} from '$lib/game/local-scenarios';
-	import {
 		comboLabel,
 		createInitialLocalGame,
 		getActivePlayer,
@@ -21,13 +16,42 @@
 	import { TARGET_PRESETS } from '$lib/game/scoring';
 	import type { Card } from '$lib/game/types';
 
-	type ScreenMode = 'setup' | 'table';
+	type ScreenMode = 'auth' | 'home' | 'room' | 'table';
+	type AuthMode = 'register' | 'login';
 	type DrawerMode = 'standings' | 'log' | null;
+	type RoomStatus = 'Lobby' | 'Playing';
+
+	type UserProfile = {
+		username: string;
+		avatar: string;
+		title: string;
+		gamesPlayed: number;
+	};
+
+	type RoomPlayer = {
+		name: string;
+		avatar: string;
+		title: string;
+		status: 'Master' | 'Ready' | 'Waiting' | 'Bot';
+		score: number;
+	};
+
+	type RoomInfo = {
+		code: string;
+		masterName: string;
+		playerCount: 3 | 4;
+		targetScore: number;
+		roundsPlayed: number;
+		totalMoves: number;
+		status: RoomStatus;
+		players: RoomPlayer[];
+	};
 
 	const playerCountOptions = [3, 4] as const;
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
 	const hiddenCardCountAt = 5;
+	const avatarOptions = ['KT', 'RK', 'DM', 'BM'] as const;
 	const dealTargets = [
 		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
 		{ x: '34vw', y: '-18vh', rotate: '11deg' },
@@ -35,15 +59,23 @@
 		{ x: '34vw', y: '22vh', rotate: '-8deg' }
 	] as const;
 
+	let screenMode = $state<ScreenMode>('auth');
+	let authMode = $state<AuthMode>('register');
+	let authName = $state('');
+	let authError = $state('');
+	let selectedAvatar = $state<(typeof avatarOptions)[number]>('KT');
+	let profile = $state<UserProfile | null>(null);
+
 	let target = $state(initialTarget);
 	let playerCount = $state<3 | 4>(initialPlayerCount);
+	let joinCode = $state('');
+	let currentRoom = $state<RoomInfo | null>(null);
+
 	let game = $state(
 		createInitialLocalGame({ playerCount: initialPlayerCount, targetScore: initialTarget })
 	);
 	let selectedCodes = $state<string[]>([]);
-	let activeScenarioId = $state<LocalScenarioId | null>(null);
 	let isDealing = $state(false);
-	let screenMode = $state<ScreenMode>('setup');
 	let drawerMode = $state<DrawerMode>(null);
 
 	let activePlayer = $derived(getActivePlayer(game));
@@ -61,7 +93,7 @@
 	let tableHistory = $derived(game.table.history);
 	let tableOwner = $derived(
 		game.table.playedById
-			? game.players.find((player) => player.id === game.table.playedById)
+			? game.players.find((playerItem) => playerItem.id === game.table.playedById)
 			: null
 	);
 	let selectedLabel = $derived(
@@ -74,9 +106,223 @@
 	let canPlaySelection = $derived(
 		selectedCards.length > 0 && selectedCanPlay && !game.roundOver && !game.matchOver
 	);
-	let activeScenario = $derived(
-		activeScenarioId ? LOCAL_SCENARIOS.find((scenario) => scenario.id === activeScenarioId) : null
+	let isRoomMaster = $derived(
+		Boolean(profile && currentRoom && profile.username === currentRoom.masterName)
 	);
+	let roomPlayers = $derived(
+		currentRoom?.status === 'Playing'
+			? game.players.map(
+					(playerItem, index): RoomPlayer => ({
+						name: playerItem.name,
+						avatar: avatarOptions[index] ?? 'KT',
+						title: playerItem.title,
+						status: playerItem.id === game.activePlayerId && !game.roundOver ? 'Ready' : 'Waiting',
+						score: playerItem.score
+					})
+				)
+			: (currentRoom?.players ?? [])
+	);
+	let visibleRoundsPlayed = $derived(
+		currentRoom
+			? Math.max(currentRoom.roundsPlayed, game.roundOver ? game.roundNumber : game.roundNumber - 1)
+			: 0
+	);
+
+	function submitAuth() {
+		const username = authName.trim().replace(/\s+/g, ' ');
+
+		if (username.length < 3) {
+			authError = 'Username minimal 3 karakter.';
+			return;
+		}
+
+		profile = {
+			username,
+			avatar: selectedAvatar,
+			title: 'Unranked',
+			gamesPlayed: 0
+		};
+		authError = '';
+		screenMode = 'home';
+	}
+
+	function logout() {
+		profile = null;
+		authName = '';
+		authError = '';
+		currentRoom = null;
+		selectedCodes = [];
+		drawerMode = null;
+		screenMode = 'auth';
+	}
+
+	function createRoom() {
+		if (!profile) {
+			screenMode = 'auth';
+			return;
+		}
+
+		const room = makeRoom({
+			code: generateRoomCode(),
+			masterName: profile.username,
+			playerCount,
+			targetScore: target,
+			status: 'Lobby'
+		});
+
+		currentRoom = room;
+		resetLocalGame(room.playerCount, room.targetScore);
+		screenMode = 'room';
+	}
+
+	function joinRoomByCode() {
+		if (!profile) {
+			screenMode = 'auth';
+			return;
+		}
+
+		const code = joinCode.trim().toUpperCase();
+		if (code.length < 4) {
+			return;
+		}
+
+		currentRoom = makeRoom({
+			code,
+			masterName: 'Master Room',
+			playerCount: 4,
+			targetScore: target,
+			status: 'Lobby',
+			joinedName: profile.username
+		});
+		resetLocalGame(4, target);
+		screenMode = 'room';
+	}
+
+	function makeRoom(options: {
+		code: string;
+		masterName: string;
+		playerCount: 3 | 4;
+		targetScore: number;
+		status: RoomStatus;
+		joinedName?: string;
+	}): RoomInfo {
+		const primaryName = options.joinedName ?? options.masterName;
+		const players: RoomPlayer[] = [
+			{
+				name: primaryName,
+				avatar: profile?.avatar ?? 'KT',
+				title: profile?.title ?? 'Unranked',
+				status: options.joinedName ? 'Ready' : 'Master',
+				score: 0
+			}
+		];
+
+		for (let index = players.length; index < options.playerCount; index += 1) {
+			players.push({
+				name: `Seat ${index + 1}`,
+				avatar: avatarOptions[index] ?? 'KT',
+				title: 'Waiting',
+				status: 'Waiting',
+				score: 0
+			});
+		}
+
+		return {
+			code: options.code,
+			masterName: options.masterName,
+			playerCount: options.playerCount,
+			targetScore: options.targetScore,
+			roundsPlayed: 0,
+			totalMoves: 0,
+			status: options.status,
+			players
+		};
+	}
+
+	function generateRoomCode(): string {
+		return Array.from(
+			{ length: 5 },
+			() => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]
+		)
+			.join('')
+			.slice(0, 5);
+	}
+
+	function setTarget(nextTarget: number) {
+		target = clampTarget(nextTarget);
+
+		if (currentRoom && isRoomMaster && currentRoom.status === 'Lobby') {
+			currentRoom = { ...currentRoom, targetScore: target };
+		}
+	}
+
+	function setPlayerCount(nextPlayerCount: 3 | 4) {
+		playerCount = nextPlayerCount;
+
+		if (currentRoom && isRoomMaster && currentRoom.status === 'Lobby') {
+			currentRoom = makeRoom({
+				code: currentRoom.code,
+				masterName: currentRoom.masterName,
+				playerCount: nextPlayerCount,
+				targetScore: currentRoom.targetScore,
+				status: currentRoom.status
+			});
+		}
+	}
+
+	function clampTarget(value: number): number {
+		if (!Number.isFinite(value)) {
+			return initialTarget;
+		}
+
+		return Math.max(10, Math.round(value));
+	}
+
+	function openExistingRoom() {
+		if (currentRoom) {
+			screenMode = 'room';
+		}
+	}
+
+	function leaveRoom() {
+		currentRoom = null;
+		selectedCodes = [];
+		drawerMode = null;
+		screenMode = 'home';
+	}
+
+	function startMatch() {
+		if (!currentRoom) {
+			createRoom();
+			return;
+		}
+
+		resetLocalGame(currentRoom.playerCount, currentRoom.targetScore);
+		currentRoom = { ...currentRoom, status: 'Playing' };
+		screenMode = 'table';
+	}
+
+	function backToRoom() {
+		if (isDealing) {
+			return;
+		}
+
+		screenMode = 'room';
+		drawerMode = null;
+		selectedCodes = [];
+	}
+
+	function resetLocalGame(nextPlayerCount = playerCount, nextTarget = target) {
+		if (isDealing) {
+			return;
+		}
+
+		playerCount = nextPlayerCount;
+		target = nextTarget;
+		game = createInitialLocalGame({ playerCount: nextPlayerCount, targetScore: nextTarget });
+		selectedCodes = [];
+		drawerMode = null;
+	}
 
 	function toggleCard(card: Card) {
 		if (game.roundOver || game.matchOver || isDealing) {
@@ -94,11 +340,13 @@
 			return;
 		}
 
+		const wasRoundOver = game.roundOver;
 		const result = playCards(game, game.activePlayerId, selectedCards);
 		game = result.state;
 
 		if (result.ok) {
 			selectedCodes = [];
+			trackRoomMove(!wasRoundOver && result.state.roundOver);
 		}
 	}
 
@@ -110,6 +358,22 @@
 		const result = skipActiveTurn(game, game.activePlayerId);
 		game = result.state;
 		selectedCodes = [];
+
+		if (result.ok) {
+			trackRoomMove(false);
+		}
+	}
+
+	function trackRoomMove(roundClosed: boolean) {
+		if (!currentRoom) {
+			return;
+		}
+
+		currentRoom = {
+			...currentRoom,
+			roundsPlayed: currentRoom.roundsPlayed + (roundClosed ? 1 : 0),
+			totalMoves: currentRoom.totalMoves + 1
+		};
 	}
 
 	function handleNextRound() {
@@ -119,62 +383,11 @@
 
 		isDealing = true;
 		selectedCodes = [];
-		activeScenarioId = null;
 
 		window.setTimeout(() => {
 			game = startNextRound(game);
 			isDealing = false;
 		}, 920);
-	}
-
-	function resetLocalGame(nextPlayerCount = playerCount, nextTarget = target) {
-		if (isDealing) {
-			return;
-		}
-
-		playerCount = nextPlayerCount;
-		target = nextTarget;
-		game = createInitialLocalGame({ playerCount: nextPlayerCount, targetScore: nextTarget });
-		selectedCodes = [];
-		activeScenarioId = null;
-		drawerMode = null;
-	}
-
-	function setTarget(nextTarget: number) {
-		resetLocalGame(playerCount, nextTarget);
-	}
-
-	function setPlayerCount(nextPlayerCount: 3 | 4) {
-		resetLocalGame(nextPlayerCount, target);
-	}
-
-	function startRoom() {
-		resetLocalGame(playerCount, target);
-		screenMode = 'table';
-	}
-
-	function backToSetup() {
-		if (isDealing) {
-			return;
-		}
-
-		screenMode = 'setup';
-		drawerMode = null;
-		selectedCodes = [];
-	}
-
-	function handleScenario(scenarioId: LocalScenarioId) {
-		if (isDealing) {
-			return;
-		}
-
-		const loaded = loadLocalScenario(scenarioId, target);
-		game = loaded.state;
-		playerCount = loaded.state.players.length as 3 | 4;
-		selectedCodes = loaded.selectedCardCodes;
-		activeScenarioId = loaded.scenario.id;
-		screenMode = 'table';
-		drawerMode = null;
 	}
 
 	function playerStatus(player: LocalPlayer): string {
@@ -185,7 +398,7 @@
 	}
 
 	function playerName(playerId: string): string {
-		return game.players.find((player) => player.id === playerId)?.name ?? playerId;
+		return game.players.find((playerItem) => playerItem.id === playerId)?.name ?? playerId;
 	}
 
 	function publicCardStat(player: LocalPlayer): string {
@@ -236,97 +449,268 @@
 
 <svelte:head>
 	<title>Kartu Tongkrongan</title>
-	<meta
-		name="description"
-		content="Local gameplay prototype for Kartu Tongkrongan custom card rules."
-	/>
+	<meta name="description" content="Kartu Tongkrongan web room prototype." />
 </svelte:head>
 
-{#if screenMode === 'setup'}
-	<main class="setup-shell">
-		<section class="setup-board" aria-label="Room setup">
+{#if screenMode === 'auth'}
+	<main class="auth-shell">
+		<section class="auth-panel" aria-label="Login register">
 			<div class="brand-lockup setup-brand">
 				<span class="mark">KT</span>
 				<div>
-					<p class="eyebrow">Local Prototype</p>
-					<h1>Kartu Tongkrongan</h1>
+					<p class="eyebrow">Kartu Tongkrongan</p>
+					<h1>{authMode === 'register' ? 'Daftar akun' : 'Login'}</h1>
 				</div>
 			</div>
 
-			<div class="setup-grid">
-				<section class="setup-panel" aria-label="Room settings">
-					<div class="setup-block">
-						<p class="control-label">Players</p>
-						<div class="segmented">
-							{#each playerCountOptions as option (option)}
-								<button
-									class:chosen={playerCount === option}
-									type="button"
-									onclick={() => setPlayerCount(option)}
-								>
-									{option}
-								</button>
-							{/each}
-						</div>
-					</div>
-
-					<div class="setup-block">
-						<p class="control-label">Target poin</p>
-						<div class="segmented">
-							{#each TARGET_PRESETS as preset (preset)}
-								<button
-									class:chosen={target === preset}
-									type="button"
-									onclick={() => setTarget(preset)}
-								>
-									{preset}
-								</button>
-							{/each}
-						</div>
-						<input
-							aria-label="Custom target poin"
-							min="10"
-							step="5"
-							type="number"
-							value={target}
-							onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
-						/>
-					</div>
-
-					<button type="button" class="primary start-button" onclick={startRoom}>Start room</button>
-				</section>
-
-				<section class="setup-panel" aria-label="Rule test scenarios">
-					<div class="scenario-block">
-						<div>
-							<p class="control-label">Scenario loader</p>
-							{#if activeScenario}
-								<small>{activeScenario.summary}</small>
-							{:else}
-								<small>Local shortcuts for rule testing.</small>
-							{/if}
-						</div>
-						<div class="scenario-grid">
-							{#each LOCAL_SCENARIOS as scenario (scenario.id)}
-								<button
-									class:chosen={activeScenarioId === scenario.id}
-									type="button"
-									onclick={() => handleScenario(scenario.id)}
-								>
-									{scenario.label}
-								</button>
-							{/each}
-						</div>
-					</div>
-				</section>
+			<div class="auth-tabs">
+				<button
+					class:chosen={authMode === 'register'}
+					type="button"
+					onclick={() => (authMode = 'register')}>Register</button
+				>
+				<button
+					class:chosen={authMode === 'login'}
+					type="button"
+					onclick={() => (authMode = 'login')}>Login</button
+				>
 			</div>
+
+			<form class="auth-form" onsubmit={(event) => (event.preventDefault(), submitAuth())}>
+				<label>
+					<span>Username</span>
+					<input
+						autocomplete="username"
+						maxlength="18"
+						placeholder="nama tongkrongan"
+						bind:value={authName}
+					/>
+				</label>
+
+				<div class="avatar-grid" aria-label="Avatar">
+					{#each avatarOptions as avatar (avatar)}
+						<button
+							class:chosen={selectedAvatar === avatar}
+							type="button"
+							onclick={() => (selectedAvatar = avatar)}
+						>
+							{avatar}
+						</button>
+					{/each}
+				</div>
+
+				{#if authError}
+					<p class="form-error">{authError}</p>
+				{/if}
+
+				<button class="primary start-button" type="submit">
+					{authMode === 'register' ? 'Buat username' : 'Masuk'}
+				</button>
+			</form>
+		</section>
+	</main>
+{:else if screenMode === 'home'}
+	<main class="home-shell">
+		<header class="app-header">
+			<div class="brand-lockup">
+				<span class="mark">KT</span>
+				<div>
+					<p class="eyebrow">Main Menu</p>
+					<h1>Kartu Tongkrongan</h1>
+				</div>
+			</div>
+			<div class="profile-chip">
+				<span>{profile?.avatar}</span>
+				<strong>{profile?.username}</strong>
+				<button type="button" class="icon-button" onclick={logout}>Logout</button>
+			</div>
+		</header>
+
+		<section class="home-grid" aria-label="Room menu">
+			<section class="room-action-panel">
+				<div>
+					<p class="eyebrow">Master Room</p>
+					<h2>Buat Room</h2>
+				</div>
+
+				<div class="setup-block">
+					<p class="control-label">Pemain</p>
+					<div class="segmented">
+						{#each playerCountOptions as option (option)}
+							<button
+								class:chosen={playerCount === option}
+								type="button"
+								onclick={() => setPlayerCount(option)}
+							>
+								{option}
+							</button>
+						{/each}
+					</div>
+				</div>
+
+				<div class="setup-block">
+					<p class="control-label">Target poin</p>
+					<div class="segmented">
+						{#each TARGET_PRESETS as preset (preset)}
+							<button
+								class:chosen={target === preset}
+								type="button"
+								onclick={() => setTarget(preset)}
+							>
+								{preset}
+							</button>
+						{/each}
+					</div>
+					<input
+						aria-label="Custom target poin"
+						min="10"
+						step="5"
+						type="number"
+						value={target}
+						onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
+					/>
+				</div>
+
+				<button type="button" class="primary start-button" onclick={createRoom}>Create room</button>
+			</section>
+
+			<section class="room-action-panel">
+				<div>
+					<p class="eyebrow">Join Room</p>
+					<h2>Masuk kode</h2>
+				</div>
+				<label>
+					<span>Kode room</span>
+					<input
+						class="code-input"
+						maxlength="6"
+						placeholder="KT123"
+						value={joinCode}
+						oninput={(event) => (joinCode = event.currentTarget.value.toUpperCase())}
+					/>
+				</label>
+				<button type="button" class="secondary start-button" onclick={joinRoomByCode}
+					>Join room</button
+				>
+
+				{#if currentRoom}
+					<button type="button" class="room-card" onclick={openExistingRoom}>
+						<span>{currentRoom.code}</span>
+						<strong>{currentRoom.status}</strong>
+						<small>{currentRoom.players.length} players / target {currentRoom.targetScore}</small>
+					</button>
+				{/if}
+			</section>
+		</section>
+	</main>
+{:else if screenMode === 'room' && currentRoom}
+	<main class="room-shell">
+		<header class="app-header">
+			<div class="brand-lockup">
+				<span class="mark">KT</span>
+				<div>
+					<p class="eyebrow">{isRoomMaster ? 'Master Room' : 'Room'}</p>
+					<h1>{currentRoom.code}</h1>
+				</div>
+			</div>
+			<div class="table-actions">
+				<button type="button" class="icon-button" onclick={() => (screenMode = 'home')}>Menu</button
+				>
+				<button type="button" class="icon-button" onclick={leaveRoom}>Exit</button>
+			</div>
+		</header>
+
+		<section class="room-dashboard">
+			<section class="room-hero">
+				<div>
+					<p class="eyebrow">Kode Room</p>
+					<strong>{currentRoom.code}</strong>
+				</div>
+				<div class="room-stats">
+					<span>{roomPlayers.length}/{currentRoom.playerCount} pemain</span>
+					<span>{visibleRoundsPlayed} ronde</span>
+					<span>{currentRoom.totalMoves} move</span>
+					<span>target {currentRoom.targetScore}</span>
+				</div>
+			</section>
+
+			<section class="room-action-panel">
+				<div>
+					<p class="eyebrow">Room Settings</p>
+					<h2>{currentRoom.status}</h2>
+				</div>
+
+				<div class="setup-block">
+					<p class="control-label">Pemain</p>
+					<div class="segmented">
+						{#each playerCountOptions as option (option)}
+							<button
+								class:chosen={currentRoom.playerCount === option}
+								disabled={!isRoomMaster || currentRoom.status !== 'Lobby'}
+								type="button"
+								onclick={() => setPlayerCount(option)}
+							>
+								{option}
+							</button>
+						{/each}
+					</div>
+				</div>
+
+				<div class="setup-block">
+					<p class="control-label">Target poin</p>
+					<div class="segmented">
+						{#each TARGET_PRESETS as preset (preset)}
+							<button
+								class:chosen={currentRoom.targetScore === preset}
+								disabled={!isRoomMaster || currentRoom.status !== 'Lobby'}
+								type="button"
+								onclick={() => setTarget(preset)}
+							>
+								{preset}
+							</button>
+						{/each}
+					</div>
+					<input
+						aria-label="Custom target poin"
+						disabled={!isRoomMaster || currentRoom.status !== 'Lobby'}
+						min="10"
+						step="5"
+						type="number"
+						value={currentRoom.targetScore}
+						onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
+					/>
+				</div>
+
+				<button type="button" class="primary start-button" onclick={startMatch}>
+					{currentRoom.status === 'Playing' ? 'Open match' : 'Start match'}
+				</button>
+			</section>
+
+			<section class="room-action-panel">
+				<div>
+					<p class="eyebrow">Players</p>
+					<h2>{roomPlayers.length} Seat</h2>
+				</div>
+				<div class="player-list">
+					{#each roomPlayers as playerItem, index (`${playerItem.name}-${index}`)}
+						<article>
+							<span>{playerItem.avatar}</span>
+							<div>
+								<strong>{playerItem.name}</strong>
+								<small>{playerItem.status} / {playerItem.title}</small>
+							</div>
+							<b>{playerItem.score}</b>
+						</article>
+					{/each}
+				</div>
+			</section>
 		</section>
 	</main>
 {:else}
 	<main class:dealing={isDealing} class="table-shell">
 		<header class="topbar table-topbar">
 			<div>
-				<p class="eyebrow">Local Test Table</p>
+				<p class="eyebrow">{currentRoom?.code ?? 'Room'}</p>
 				<h1>Kartu Tongkrongan</h1>
 			</div>
 			<div class="table-actions" aria-label="Match panels">
@@ -334,9 +718,9 @@
 					>Rank</button
 				>
 				<button type="button" class="icon-button" onclick={() => openDrawer('log')}>Log</button>
-				<button disabled={isDealing} type="button" class="icon-button" onclick={backToSetup}>
-					Room
-				</button>
+				<button disabled={isDealing} type="button" class="icon-button" onclick={backToRoom}
+					>Room</button
+				>
 				<div class="round-pill">Round {game.roundNumber}</div>
 			</div>
 		</header>
@@ -513,57 +897,87 @@
 {/if}
 
 <style>
-	.setup-shell,
+	:global(html) {
+		-webkit-text-size-adjust: 100%;
+	}
+
+	.auth-shell,
+	.home-shell,
+	.room-shell,
 	.table-shell {
 		min-height: 100vh;
 		padding: 18px;
 	}
 
-	.setup-shell {
+	.auth-shell {
 		display: grid;
 		place-items: center;
 	}
 
-	.setup-board {
-		display: grid;
-		width: min(920px, 100%);
-		gap: 20px;
-	}
-
-	.setup-grid {
-		display: grid;
-		grid-template-columns: minmax(0, 0.95fr) minmax(280px, 1.05fr);
-		gap: 16px;
-	}
-
-	.setup-panel,
+	.auth-panel,
+	.room-action-panel,
 	.hand-panel,
 	.match-drawer {
 		border: 1px solid rgba(248, 242, 228, 0.14);
 		border-radius: 12px;
 		background:
-			linear-gradient(145deg, rgba(20, 20, 15, 0.82), rgba(12, 16, 12, 0.58)), rgba(14, 13, 9, 0.44);
+			linear-gradient(145deg, rgba(20, 20, 15, 0.84), rgba(12, 16, 12, 0.58)), rgba(14, 13, 9, 0.44);
 		box-shadow: 0 18px 36px rgba(0, 0, 0, 0.16);
 	}
 
-	.setup-panel {
+	.auth-panel {
 		display: grid;
-		align-content: start;
+		width: min(430px, 100%);
 		gap: 18px;
-		padding: 16px;
+		padding: 18px;
 	}
 
+	.app-header,
 	.topbar {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 16px;
-		margin-bottom: 16px;
+		width: min(1180px, 100%);
+		margin: 0 auto 16px;
 	}
 
 	.table-topbar {
-		margin-inline: auto;
-		max-width: 1440px;
+		width: min(1440px, 100%);
+	}
+
+	.brand-lockup,
+	.profile-chip {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
+	}
+
+	.profile-chip {
+		border: 1px solid rgba(248, 242, 228, 0.14);
+		border-radius: 999px;
+		padding: 6px;
+		background: rgba(14, 13, 9, 0.42);
+	}
+
+	.profile-chip span,
+	.mark,
+	.player-list span {
+		display: grid;
+		width: 44px;
+		aspect-ratio: 1;
+		place-items: center;
+		border-radius: 8px;
+		background: linear-gradient(145deg, #e5c05f, #bd893c);
+		color: #171611;
+		font-weight: 950;
+	}
+
+	.profile-chip span,
+	.player-list span {
+		width: 36px;
+		border-radius: 999px;
 	}
 
 	.eyebrow {
@@ -590,6 +1004,167 @@
 		line-height: 1.1;
 	}
 
+	label {
+		display: grid;
+		gap: 8px;
+	}
+
+	label span,
+	.control-label {
+		font-weight: 950;
+	}
+
+	input {
+		width: 100%;
+		min-height: 46px;
+		border: 1px solid rgba(248, 242, 228, 0.2);
+		border-radius: 8px;
+		padding: 0 12px;
+		background: rgba(20, 18, 12, 0.52);
+		color: #f8f2e4;
+		font-weight: 850;
+	}
+
+	.code-input {
+		text-transform: uppercase;
+	}
+
+	.auth-tabs,
+	.avatar-grid,
+	.segmented {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.avatar-grid {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+
+	.auth-form,
+	.setup-block,
+	.room-action-panel {
+		display: grid;
+		gap: 12px;
+	}
+
+	.home-grid,
+	.room-dashboard {
+		display: grid;
+		width: min(1180px, 100%);
+		margin-inline: auto;
+		gap: 16px;
+	}
+
+	.home-grid {
+		grid-template-columns: minmax(0, 1fr) minmax(280px, 0.9fr);
+	}
+
+	.room-dashboard {
+		grid-template-columns: minmax(0, 1fr) minmax(280px, 0.82fr);
+	}
+
+	.room-hero {
+		display: grid;
+		grid-column: 1 / -1;
+		grid-template-columns: minmax(0, 0.7fr) minmax(280px, 1.3fr);
+		gap: 14px;
+		border: 1px solid rgba(248, 242, 228, 0.14);
+		border-radius: 12px;
+		padding: 16px;
+		background: linear-gradient(135deg, rgba(32, 90, 59, 0.72), rgba(36, 26, 31, 0.62));
+	}
+
+	.room-hero strong {
+		font-size: 2.5rem;
+		line-height: 1;
+	}
+
+	.room-stats {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.room-stats span,
+	.room-card {
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 8px;
+		background: rgba(14, 13, 9, 0.38);
+	}
+
+	.room-stats span {
+		display: grid;
+		min-height: 64px;
+		place-items: center;
+		padding: 8px;
+		text-align: center;
+		font-weight: 900;
+	}
+
+	.room-action-panel {
+		align-content: start;
+		padding: 16px;
+	}
+
+	.room-card {
+		display: grid;
+		justify-items: start;
+		gap: 3px;
+		min-height: 78px;
+		padding: 12px;
+		color: #f8f2e4;
+		text-align: left;
+	}
+
+	.room-card span {
+		color: #e5c976;
+		font-weight: 950;
+	}
+
+	.player-list,
+	.standings,
+	.log-panel {
+		display: grid;
+		gap: 8px;
+	}
+
+	.player-list article,
+	.standings article {
+		display: grid;
+		grid-template-columns: 36px 1fr auto;
+		align-items: center;
+		gap: 10px;
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 8px;
+		padding: 10px;
+		background: rgba(14, 13, 9, 0.46);
+	}
+
+	.player-list div,
+	.standings div {
+		min-width: 0;
+	}
+
+	.player-list strong,
+	.player-list small,
+	.standings strong,
+	.standings small {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.player-list small,
+	.standings small,
+	.combo-readout span,
+	.seat small,
+	.seat span {
+		color: rgba(248, 242, 228, 0.7);
+		font-size: 0.78rem;
+	}
+
 	.table-actions {
 		display: flex;
 		align-items: center;
@@ -614,6 +1189,52 @@
 	.icon-button {
 		min-height: 40px;
 		padding: 0 13px;
+	}
+
+	button {
+		min-height: 42px;
+		border: 0;
+		border-radius: 8px;
+		padding: 0 14px;
+		font-weight: 950;
+		touch-action: manipulation;
+		transition:
+			transform 140ms ease,
+			background-color 140ms ease,
+			opacity 140ms ease;
+	}
+
+	button:hover:not(:disabled) {
+		transform: translateY(-1px);
+	}
+
+	button:disabled {
+		cursor: not-allowed;
+		opacity: 0.45;
+	}
+
+	.primary,
+	.chosen {
+		background: #e5c05f;
+		color: #171611;
+	}
+
+	.secondary,
+	.auth-tabs button,
+	.avatar-grid button,
+	.segmented button {
+		background: rgba(248, 242, 228, 0.12);
+		color: #f8f2e4;
+	}
+
+	.start-button {
+		width: 100%;
+		min-height: 48px;
+	}
+
+	.form-error {
+		color: #ffb0a5;
+		font-weight: 800;
 	}
 
 	.felt {
@@ -704,14 +1325,6 @@
 	.seat.active .seat-status i {
 		background: #e5c976;
 		box-shadow: 0 0 12px rgba(229, 201, 118, 0.55);
-	}
-
-	.seat span,
-	.seat small,
-	.standings small,
-	.combo-readout span {
-		color: rgba(248, 242, 228, 0.7);
-		font-size: 0.78rem;
 	}
 
 	.seat small.masked {
@@ -905,6 +1518,7 @@
 	}
 
 	.hand-panel {
+		--hand-card-w: 76px;
 		width: min(1440px, 100%);
 		margin: 14px auto 0;
 		padding: 14px;
@@ -941,6 +1555,7 @@
 	.hand-scroll {
 		overflow-x: auto;
 		overflow-y: hidden;
+		-webkit-overflow-scrolling: touch;
 		padding: 20px 2px 18px;
 		scrollbar-width: thin;
 	}
@@ -965,14 +1580,20 @@
 	}
 
 	.card-button {
-		width: 78px;
-		height: 109px;
+		flex: 0 0 auto;
+		width: var(--hand-card-w);
+		height: calc(var(--hand-card-w) * 1.4);
 		border: 0;
 		padding: 0;
 		background: transparent;
+		touch-action: manipulation;
 		transition:
 			transform 150ms ease,
 			filter 150ms ease;
+	}
+
+	.card-button :global(.card-face) {
+		--card-w: var(--hand-card-w);
 	}
 
 	.card-button:hover:not(:disabled) {
@@ -1009,190 +1630,6 @@
 		display: grid;
 		grid-auto-flow: column;
 		gap: 8px;
-	}
-
-	button {
-		min-height: 42px;
-		border: 0;
-		border-radius: 8px;
-		padding: 0 14px;
-		font-weight: 950;
-		transition:
-			transform 140ms ease,
-			background-color 140ms ease,
-			opacity 140ms ease;
-	}
-
-	button:hover:not(:disabled) {
-		transform: translateY(-1px);
-	}
-
-	button:disabled {
-		cursor: not-allowed;
-		opacity: 0.45;
-	}
-
-	.primary,
-	.segmented .chosen {
-		background: #e5c05f;
-		color: #171611;
-	}
-
-	.secondary,
-	.segmented button {
-		background: rgba(248, 242, 228, 0.12);
-		color: #f8f2e4;
-	}
-
-	.brand-lockup {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-
-	.setup-brand {
-		align-items: end;
-	}
-
-	.mark {
-		display: grid;
-		width: 44px;
-		aspect-ratio: 1;
-		place-items: center;
-		border-radius: 8px;
-		background: linear-gradient(145deg, #e5c05f, #bd893c);
-		color: #171611;
-		font-weight: 950;
-	}
-
-	.setup-brand .mark {
-		width: 56px;
-	}
-
-	.setup-block {
-		display: grid;
-		gap: 10px;
-	}
-
-	.scenario-block {
-		display: grid;
-		gap: 10px;
-	}
-
-	.scenario-block small {
-		display: block;
-		margin-top: 4px;
-		color: rgba(248, 242, 228, 0.68);
-		line-height: 1.35;
-	}
-
-	.control-label {
-		font-weight: 950;
-	}
-
-	.segmented {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 8px;
-	}
-
-	.setup-block:first-of-type .segmented {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-
-	.scenario-grid {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 8px;
-	}
-
-	.scenario-grid button {
-		min-height: 48px;
-		padding: 8px 10px;
-		background: rgba(248, 242, 228, 0.1);
-		color: #f8f2e4;
-		font-size: 0.84rem;
-		line-height: 1.1;
-		white-space: normal;
-	}
-
-	.scenario-grid .chosen {
-		background: #e5c05f;
-		color: #171611;
-	}
-
-	input {
-		width: 100%;
-		min-height: 44px;
-		border: 1px solid rgba(248, 242, 228, 0.2);
-		border-radius: 8px;
-		padding: 0 12px;
-		background: rgba(20, 18, 12, 0.52);
-		color: #f8f2e4;
-		font-weight: 850;
-	}
-
-	.start-button {
-		width: 100%;
-		min-height: 48px;
-	}
-
-	.standings,
-	.log-panel {
-		display: grid;
-		gap: 8px;
-	}
-
-	.standings article {
-		display: grid;
-		grid-template-columns: 32px 1fr auto;
-		align-items: center;
-		gap: 10px;
-		border: 1px solid rgba(248, 242, 228, 0.12);
-		border-radius: 8px;
-		padding: 10px;
-		background: rgba(14, 13, 9, 0.46);
-	}
-
-	.standings article.winner {
-		border-color: rgba(229, 201, 118, 0.8);
-	}
-
-	.standings span {
-		display: grid;
-		width: 28px;
-		aspect-ratio: 1;
-		place-items: center;
-		border-radius: 999px;
-		background: rgba(229, 201, 118, 0.16);
-		color: #f5df9f;
-		font-weight: 950;
-	}
-
-	.standings div {
-		min-width: 0;
-	}
-
-	.standings strong,
-	.standings small {
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.log-panel {
-		border-top: 1px solid rgba(248, 242, 228, 0.1);
-		padding-top: 14px;
-	}
-
-	.log-panel p {
-		border-radius: 8px;
-		padding: 9px 10px;
-		background: rgba(14, 13, 9, 0.42);
-		color: rgba(248, 242, 228, 0.74);
-		font-size: 0.86rem;
-		line-height: 1.35;
 	}
 
 	.drawer-backdrop {
@@ -1291,35 +1728,15 @@
 		}
 	}
 
-	@media (max-width: 1080px) {
-		.center-pile {
-			width: min(720px, calc(100vw - 48px));
-		}
-	}
-
-	@media (max-width: 680px) {
-		.setup-shell,
+	@media (max-width: 760px) {
+		.auth-shell,
+		.home-shell,
+		.room-shell,
 		.table-shell {
 			padding: 10px;
 		}
 
-		.setup-grid {
-			grid-template-columns: 1fr;
-		}
-
-		.setup-board {
-			align-self: start;
-			padding-top: 8px;
-		}
-
-		.setup-brand {
-			align-items: center;
-		}
-
-		.setup-brand .mark {
-			width: 48px;
-		}
-
+		.app-header,
 		.table-topbar,
 		.hand-header,
 		.movebar {
@@ -1328,8 +1745,28 @@
 			flex-direction: column;
 		}
 
+		.app-header {
+			gap: 12px;
+		}
+
+		.profile-chip {
+			width: 100%;
+			justify-content: space-between;
+			border-radius: 8px;
+		}
+
 		h1 {
 			font-size: 1.68rem;
+		}
+
+		.home-grid,
+		.room-dashboard,
+		.room-hero {
+			grid-template-columns: 1fr;
+		}
+
+		.room-stats {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 
 		.table-actions {
@@ -1341,7 +1778,7 @@
 		.icon-button,
 		.round-pill {
 			min-width: 0;
-			padding: 8px 12px;
+			padding: 8px 10px;
 			text-align: center;
 		}
 
@@ -1394,9 +1831,22 @@
 			margin-left: -18px;
 		}
 
+		.hand-panel {
+			--hand-card-w: clamp(44px, 12.8vw, 52px);
+			padding: 12px;
+		}
+
 		.combo-readout {
-			justify-items: start;
+			display: flex;
 			width: 100%;
+			min-width: 0;
+			align-items: center;
+			justify-content: space-between;
+			padding: 8px 10px;
+		}
+
+		.combo-readout strong {
+			font-size: 0.96rem;
 		}
 
 		.move-actions {
@@ -1405,19 +1855,14 @@
 			width: 100%;
 		}
 
-		.card-button {
-			width: 62px;
-			height: 87px;
-		}
-
 		.hand {
-			gap: 8px;
+			gap: 6px;
 			padding-inline: 4px;
 		}
 
 		.hand-scroll {
-			padding-top: 18px;
-			padding-bottom: 14px;
+			padding-top: 14px;
+			padding-bottom: 12px;
 		}
 
 		.deck-stack,
@@ -1433,6 +1878,18 @@
 		.match-drawer {
 			width: 100%;
 			max-height: 70vh;
+		}
+	}
+
+	@supports (-webkit-touch-callout: none) {
+		@media (max-width: 760px) {
+			.hand-panel {
+				--hand-card-w: clamp(42px, 12.2vw, 50px);
+			}
+
+			.card-button.selected :global(.card-face) {
+				transform: translate3d(0, -8px, 0);
+			}
 		}
 	}
 
