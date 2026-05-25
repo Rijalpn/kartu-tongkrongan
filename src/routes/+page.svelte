@@ -967,13 +967,14 @@
 			</div>
 
 			<div class="hand-scroll">
-				<div class="hand">
-					{#each activePlayer.hand as card (cardCode(card))}
+				<div class:compact={activePlayer.hand.length > 8} class="hand">
+					{#each activePlayer.hand as card, index (cardCode(card))}
 						<button
 							aria-pressed={selectedCodes.includes(cardCode(card))}
 							disabled={isDealing}
 							class:selected={selectedCodes.includes(cardCode(card))}
 							class="card-button"
+							style={`--card-order: ${index}`}
 							type="button"
 							onclick={() => toggleCard(card)}
 						>
@@ -1842,6 +1843,7 @@
 
 	.hand-panel {
 		--hand-card-w: 76px;
+		--hand-overlap: 0px;
 		width: min(1440px, 100%);
 		margin: 14px auto 0;
 		padding: 14px;
@@ -1879,6 +1881,7 @@
 		overflow-x: auto;
 		overflow-y: hidden;
 		-webkit-overflow-scrolling: touch;
+		overscroll-behavior-x: contain;
 		padding: 20px 2px 18px;
 		scrollbar-width: thin;
 	}
@@ -1903,6 +1906,8 @@
 	}
 
 	.card-button {
+		position: relative;
+		z-index: var(--card-order, 0);
 		flex: 0 0 auto;
 		width: var(--hand-card-w);
 		height: calc(var(--hand-card-w) * 1.4);
@@ -1930,7 +1935,7 @@
 	}
 
 	.card-button.selected {
-		z-index: 2;
+		z-index: 100;
 	}
 
 	.movebar {
@@ -2179,6 +2184,7 @@
 
 		.hand-panel {
 			--hand-card-w: clamp(41px, 11.8vw, 49px);
+			--hand-overlap: clamp(-25px, -7vw, -21px);
 			padding: 12px;
 		}
 
@@ -2206,6 +2212,17 @@
 			padding-inline: 4px;
 		}
 
+		.hand.compact {
+			min-width: max-content;
+			justify-content: flex-start;
+			gap: 0;
+			padding-inline: 6px 14px;
+		}
+
+		.hand.compact .card-button + .card-button {
+			margin-left: var(--hand-overlap);
+		}
+
 		.hand-scroll {
 			padding-top: 14px;
 			padding-bottom: 12px;
@@ -2231,6 +2248,7 @@
 		@media (max-width: 760px) {
 			.hand-panel {
 				--hand-card-w: clamp(39px, 11.2vw, 47px);
+				--hand-overlap: clamp(-26px, -7.4vw, -22px);
 			}
 
 			.card-button.selected :global(.card-face) {
