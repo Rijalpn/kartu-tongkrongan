@@ -98,11 +98,61 @@
 		error?: string;
 	};
 
+	type TalkThread = {
+		id: string;
+		friend: UserProfile;
+		lastMessage: {
+			body: string;
+			senderName: string;
+			createdAt: string;
+		} | null;
+	};
+
+	type TalkReaction = {
+		reaction: string;
+		count: number;
+		reactedByMe: boolean;
+	};
+
+	type TalkMessage = {
+		id: string;
+		body: string;
+		createdAt: string;
+		sender: UserProfile;
+		replyTo: {
+			id: string;
+			body: string;
+			senderName: string;
+		} | null;
+		reactions: TalkReaction[];
+	};
+
+	type TalkThreadsResponse = {
+		threads?: TalkThread[];
+		thread?: TalkThread;
+		error?: string;
+	};
+
+	type TalkMessagesResponse = {
+		thread?: {
+			id: string;
+			friend: UserProfile | null;
+		};
+		messages?: TalkMessage[];
+		error?: string;
+	};
+
 	const playerCountOptions = [3, 4] as const;
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
 	const hiddenCardCountAt = 5;
 	const skeletonRows = [0, 1, 2] as const;
+	const talkReactionOptions = [
+		{ id: 'heart', label: 'Love' },
+		{ id: 'laugh', label: 'Haha' },
+		{ id: 'fire', label: 'Fire' },
+		{ id: 'clap', label: 'Nice' }
+	] as const;
 	const dealTargets = [
 		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
 		{ x: '34vw', y: '-18vh', rotate: '11deg' },
@@ -158,6 +208,18 @@
 	let profileConfirmPassword = $state('');
 	let profileNotice = $state('');
 	let profileSaving = $state(false);
+	let talkspaceOpen = $state(false);
+	let talkThreads = $state<TalkThread[]>([]);
+	let talkMessages = $state<TalkMessage[]>([]);
+	let activeTalkThreadId = $state<string | null>(null);
+	let talkInput = $state('');
+	let talkNotice = $state('');
+	let talkLoading = $state(false);
+	let talkSending = $state(false);
+	let talkReplyTo = $state<TalkMessage | null>(null);
+	let talkPollHandle = $state<number | null>(null);
+	let roomShareNotice = $state('');
+	let pendingJoinCode = $state('');
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selfPlayer = $derived(
@@ -219,14 +281,25 @@
 		drawerMode === 'standings' ? 'Standings' : drawerMode === 'room' ? 'Room info' : 'Log'
 	);
 	let friendBadge = $derived(friendIncoming.length);
+	let activeTalkThread = $derived(
+		activeTalkThreadId ? talkThreads.find((thread) => thread.id === activeTalkThreadId) : null
+	);
+	let activeTalkFriend = $derived(
+		activeTalkThread?.friend ??
+			(talkMessages.length > 0
+				? talkMessages.find((message) => message.sender.id !== profile?.id)?.sender
+				: null)
+	);
 
 	onMount(() => {
+		pendingJoinCode = new URLSearchParams(window.location.search).get('room')?.toUpperCase() ?? '';
 		void restoreSession();
 
 		return () => {
 			stopFriendPolling();
 			stopRoomPolling();
 			stopGamePolling();
+			stopTalkPolling();
 		};
 	});
 
@@ -342,6 +415,10 @@
 	function setProfile(user: UserProfile) {
 		profile = user;
 		profileUsername = user.username;
+		if (pendingJoinCode) {
+			joinCode = pendingJoinCode;
+			roomNotice = `Kode ${pendingJoinCode} siap di-join.`;
+		}
 		authError = '';
 		screenMode = 'home';
 		startFriendPolling();
@@ -393,6 +470,7 @@
 		stopFriendPolling();
 		stopRoomPolling();
 		stopGamePolling();
+		stopTalkPolling();
 		profile = null;
 		selfPlayerId = null;
 		authName = '';
@@ -408,12 +486,15 @@
 		drawerMode = null;
 		closeFriendPanel();
 		closeProfilePanel();
+		closeTalkspace();
 		profileMenuOpen = false;
 		friendSearch = '';
 		friendResults = [];
 		friendIncoming = [];
 		friendSent = [];
 		friendList = [];
+		talkThreads = [];
+		talkMessages = [];
 		screenMode = 'auth';
 	}
 
@@ -578,6 +659,13 @@
 
 		if (result.room) {
 			applyRoom(result.room);
+			if (screenMode === 'table' && result.room.status !== 'Playing') {
+				stopGamePolling();
+				selectedCodes = [];
+				drawerMode = null;
+				screenMode = 'room';
+				roomNotice = 'Match kembali ke lobby karena pemain keluar.';
+			}
 		}
 	}
 
@@ -799,6 +887,204 @@
 		}
 	}
 
+	function openTalkspace() {
+		talkspaceOpen = true;
+		talkNotice = '';
+		void refreshTalkThreads();
+		startTalkPolling();
+	}
+
+	function closeTalkspace() {
+		talkspaceOpen = false;
+		talkNotice = '';
+		talkLoading = false;
+		talkSending = false;
+		talkReplyTo = null;
+		stopTalkPolling();
+	}
+
+	function startTalkPolling() {
+		stopTalkPolling();
+		talkPollHandle = window.setInterval(() => {
+			if (talkspaceOpen) {
+				void refreshTalkThreads(false);
+				if (activeTalkThreadId) {
+					void refreshTalkMessages(activeTalkThreadId, false);
+				}
+			}
+		}, 1600);
+	}
+
+	function stopTalkPolling() {
+		if (talkPollHandle !== null) {
+			window.clearInterval(talkPollHandle);
+			talkPollHandle = null;
+		}
+	}
+
+	async function refreshTalkThreads(showLoading = true) {
+		if (!profile) return;
+
+		if (showLoading) talkLoading = true;
+		const result = await callTalk<TalkThreadsResponse>('/api/talkspace/threads');
+		if (showLoading) talkLoading = false;
+
+		if (result.error) {
+			talkNotice = result.error;
+			return;
+		}
+
+		talkThreads = result.threads ?? [];
+	}
+
+	async function openTalkThread(thread: TalkThread) {
+		if (!profile) return;
+
+		talkLoading = true;
+		talkNotice = '';
+		let selectedThread = thread;
+
+		if (!thread.id) {
+			const result = await callTalk<TalkThreadsResponse>('/api/talkspace/threads', {
+				method: 'POST',
+				body: JSON.stringify({ userId: thread.friend.id })
+			});
+
+			if (result.error || !result.thread) {
+				talkLoading = false;
+				talkNotice = result.error ?? 'Talkspace gagal dibuka.';
+				return;
+			}
+
+			selectedThread = result.thread;
+			talkThreads = talkThreads.map((item) =>
+				item.friend.id === selectedThread.friend.id ? selectedThread : item
+			);
+		}
+
+		activeTalkThreadId = selectedThread.id;
+		await refreshTalkMessages(selectedThread.id, false);
+		talkLoading = false;
+	}
+
+	async function refreshTalkMessages(threadId: string, showLoading = true) {
+		if (showLoading) talkLoading = true;
+		const result = await callTalk<TalkMessagesResponse>(
+			`/api/talkspace/threads/${threadId}/messages`
+		);
+		if (showLoading) talkLoading = false;
+
+		if (result.error) {
+			talkNotice = result.error;
+			return;
+		}
+
+		talkMessages = result.messages ?? [];
+
+		if (result.thread?.friend) {
+			const hydratedThread: TalkThread = {
+				id: result.thread.id,
+				friend: result.thread.friend,
+				lastMessage:
+					talkMessages.length > 0
+						? {
+								body: talkMessages[talkMessages.length - 1].body,
+								senderName: talkMessages[talkMessages.length - 1].sender.username,
+								createdAt: talkMessages[talkMessages.length - 1].createdAt
+							}
+						: null
+			};
+			talkThreads = upsertTalkThread(talkThreads, hydratedThread);
+		}
+	}
+
+	async function sendTalkMessage() {
+		if (!activeTalkThreadId || talkSending) return;
+
+		const body = talkInput.trim().replace(/\s+/g, ' ');
+		if (!body) {
+			talkNotice = 'Pesan masih kosong.';
+			return;
+		}
+
+		talkSending = true;
+		talkNotice = '';
+		const result = await callTalk<TalkMessagesResponse>(
+			`/api/talkspace/threads/${activeTalkThreadId}/messages`,
+			{
+				method: 'POST',
+				body: JSON.stringify({
+					body,
+					replyToId: talkReplyTo?.id ?? null
+				})
+			}
+		);
+		talkSending = false;
+
+		if (result.error) {
+			talkNotice = result.error;
+			return;
+		}
+
+		talkInput = '';
+		talkReplyTo = null;
+		talkMessages = result.messages ?? talkMessages;
+		void refreshTalkThreads(false);
+	}
+
+	async function reactTalkMessage(message: TalkMessage, reaction: string) {
+		const result = await callTalk<{ ok?: boolean; reaction?: string | null; error?: string }>(
+			`/api/talkspace/messages/${message.id}/react`,
+			{
+				method: 'POST',
+				body: JSON.stringify({ reaction })
+			}
+		);
+
+		if (result.error) {
+			talkNotice = result.error;
+			return;
+		}
+
+		if (activeTalkThreadId) {
+			void refreshTalkMessages(activeTalkThreadId, false);
+		}
+	}
+
+	async function callTalk<T extends { error?: string }>(
+		path: string,
+		init?: RequestInit
+	): Promise<T> {
+		try {
+			const response = await fetch(path, {
+				...init,
+				headers: {
+					...(init?.body ? { 'content-type': 'application/json' } : {}),
+					...(init?.headers ?? {})
+				}
+			});
+			const result = (await response.json().catch(() => ({}))) as T;
+
+			if (!response.ok) {
+				return { error: result.error ?? 'Talkspace belum siap.' } as T;
+			}
+
+			return result;
+		} catch {
+			return { error: 'Koneksi Talkspace gagal.' } as T;
+		}
+	}
+
+	function upsertTalkThread(threads: TalkThread[], thread: TalkThread): TalkThread[] {
+		const exists = threads.some((item) => item.friend.id === thread.friend.id);
+
+		if (!exists) {
+			return [thread, ...threads];
+		}
+
+		return threads.map((item) => (item.friend.id === thread.friend.id ? thread : item));
+	}
+
 	function toggleProfileMenu() {
 		profileMenuOpen = !profileMenuOpen;
 	}
@@ -904,6 +1190,26 @@
 		stopRoomPolling();
 		stopGamePolling();
 		screenMode = 'home';
+	}
+
+	async function shareRoomLink() {
+		if (!currentRoom) return;
+
+		const link = `${window.location.origin}/?room=${encodeURIComponent(currentRoom.code)}`;
+		roomShareNotice = '';
+
+		try {
+			await navigator.clipboard?.writeText(link);
+			roomShareNotice = 'Link room sudah dicopy.';
+		} catch {
+			roomShareNotice = link;
+		}
+
+		window.setTimeout(() => {
+			if (roomShareNotice) {
+				roomShareNotice = '';
+			}
+		}, 2600);
 	}
 
 	async function startMatch() {
@@ -1035,6 +1341,31 @@
 
 	function tablePlayKey(play: LocalTablePlay, index: number): string {
 		return `${index}-${play.playedById}-${play.cards.map(cardCode).join('-')}`;
+	}
+
+	function talkTime(value: string): string {
+		if (!value) return '';
+
+		return new Intl.DateTimeFormat('id-ID', {
+			hour: '2-digit',
+			minute: '2-digit'
+		}).format(new Date(value));
+	}
+
+	function talkPreview(thread: TalkThread): string {
+		if (!thread.lastMessage) {
+			return 'Mulai obrolan.';
+		}
+
+		return `${thread.lastMessage.senderName}: ${thread.lastMessage.body}`;
+	}
+
+	function reactionCount(message: TalkMessage, reaction: string): number {
+		return message.reactions.find((item) => item.reaction === reaction)?.count ?? 0;
+	}
+
+	function reactedByMe(message: TalkMessage, reaction: string): boolean {
+		return message.reactions.find((item) => item.reaction === reaction)?.reactedByMe ?? false;
 	}
 
 	function seatStyle(index: number, total: number): string {
@@ -1240,6 +1571,10 @@
 				</div>
 			</div>
 			<div class="header-actions">
+				<button type="button" class="friend-trigger talk-trigger" onclick={openTalkspace}>
+					<span aria-hidden="true"><i>TK</i><i>..</i></span>
+					Talkspace
+				</button>
 				<button type="button" class="friend-trigger" onclick={() => openFriendPanel('add')}>
 					<span aria-hidden="true"><i>♠</i><i>♦</i></span>
 					Add Friend
@@ -1366,6 +1701,159 @@
 				{/if}
 			</section>
 		</section>
+
+		{#if talkspaceOpen}
+			<div class="friend-layer talk-layer">
+				<button
+					type="button"
+					class="friend-layer-dismiss"
+					aria-label="Close Talkspace"
+					onclick={closeTalkspace}
+				></button>
+				<div class="talk-panel" aria-label="Talkspace" aria-modal="true" role="dialog">
+					<header class="talk-head">
+						<div>
+							<p class="eyebrow">Talkspace</p>
+							<h2>{activeTalkFriend ? activeTalkFriend.username : 'Chat teman'}</h2>
+						</div>
+						<button type="button" class="icon-button" onclick={closeTalkspace}>Close</button>
+					</header>
+
+					<div class="talk-body">
+						<aside class="talk-sidebar">
+							<div class="talk-orbit" aria-hidden="true">
+								<span></span>
+								<span></span>
+								<span></span>
+							</div>
+							<div class="request-tray-head">
+								<strong>Teman</strong>
+								<small>{talkLoading ? 'Syncing' : `${talkThreads.length} chat`}</small>
+							</div>
+							<div class="talk-thread-list">
+								{#if talkThreads.length > 0}
+									{#each talkThreads as thread (thread.friend.id)}
+										<button
+											type="button"
+											class:active={Boolean(thread.id && activeTalkThreadId === thread.id)}
+											onclick={() => openTalkThread(thread)}
+										>
+											<span>{thread.friend.avatar}</span>
+											<div>
+												<strong>{thread.friend.username}</strong>
+												<small>{talkPreview(thread)}</small>
+											</div>
+											{#if thread.lastMessage}
+												<time>{talkTime(thread.lastMessage.createdAt)}</time>
+											{/if}
+										</button>
+									{/each}
+								{:else}
+									<p class="request-empty">Belum ada teman buat diajak chat.</p>
+								{/if}
+							</div>
+						</aside>
+
+						<section class="talk-chat">
+							{#if activeTalkThreadId}
+								<div class="talk-messages" aria-live="polite">
+									{#if talkMessages.length > 0}
+										{#each talkMessages as message (message.id)}
+											<article class:mine={message.sender.id === profile?.id} class="talk-message">
+												<div class="talk-bubble">
+													<div class="talk-meta">
+														<strong>{message.sender.username}</strong>
+														<time>{talkTime(message.createdAt)}</time>
+													</div>
+													{#if message.replyTo}
+														<button
+															type="button"
+															class="reply-chip"
+															onclick={() => (talkReplyTo = message)}
+														>
+															<span>{message.replyTo.senderName}</span>
+															<small>{message.replyTo.body}</small>
+														</button>
+													{/if}
+													<p>{message.body}</p>
+													<div class="talk-message-actions">
+														<button type="button" onclick={() => (talkReplyTo = message)}
+															>Reply</button
+														>
+														<div class="reaction-row">
+															{#each talkReactionOptions as reaction (reaction.id)}
+																<button
+																	type="button"
+																	class:active={reactedByMe(message, reaction.id)}
+																	onclick={() => reactTalkMessage(message, reaction.id)}
+																>
+																	{reaction.label}
+																	{#if reactionCount(message, reaction.id) > 0}
+																		<b>{reactionCount(message, reaction.id)}</b>
+																	{/if}
+																</button>
+															{/each}
+														</div>
+													</div>
+												</div>
+											</article>
+										{/each}
+									{:else}
+										<div class="talk-empty">
+											<div class="chat-cards" aria-hidden="true">
+												<span></span>
+												<span></span>
+												<span></span>
+											</div>
+											<p>Belum ada pesan. Mulai duluan aja.</p>
+										</div>
+									{/if}
+								</div>
+
+								<form
+									class="talk-composer"
+									onsubmit={(event) => (event.preventDefault(), sendTalkMessage())}
+								>
+									{#if talkReplyTo}
+										<div class="reply-preview">
+											<div>
+												<span>Reply ke {talkReplyTo.sender.username}</span>
+												<small>{talkReplyTo.body}</small>
+											</div>
+											<button type="button" onclick={() => (talkReplyTo = null)}>Cancel</button>
+										</div>
+									{/if}
+									<div class="composer-row">
+										<input
+											autocomplete="off"
+											maxlength="500"
+											placeholder="tulis pesan..."
+											bind:value={talkInput}
+										/>
+										<button class="primary" disabled={talkSending} type="submit">
+											{talkSending ? 'Sending' : 'Send'}
+										</button>
+									</div>
+								</form>
+							{:else}
+								<div class="talk-empty fill">
+									<div class="chat-cards" aria-hidden="true">
+										<span></span>
+										<span></span>
+										<span></span>
+									</div>
+									<p>Pilih teman dulu buat mulai Talkspace.</p>
+								</div>
+							{/if}
+
+							{#if talkNotice}
+								<p class="friend-notice">{talkNotice}</p>
+							{/if}
+						</section>
+					</div>
+				</div>
+			</div>
+		{/if}
 
 		{#if friendPanelOpen}
 			<div class="friend-layer">
@@ -1633,6 +2121,8 @@
 				</div>
 			</div>
 			<div class="table-actions">
+				<button type="button" class="icon-button share-button" onclick={shareRoomLink}>Share</button
+				>
 				<button type="button" class="icon-button" onclick={() => (screenMode = 'home')}>Menu</button
 				>
 				<button type="button" class="icon-button" onclick={leaveRoom}>Exit</button>
@@ -1645,6 +2135,9 @@
 					<p class="eyebrow">Kode Room</p>
 					<strong>{currentRoom.code}</strong>
 					<small>{isRoomMaster ? 'Master room aktif' : `Master: ${currentRoom.masterName}`}</small>
+					{#if roomShareNotice}
+						<small class="share-note">{roomShareNotice}</small>
+					{/if}
 				</div>
 				<div class="room-stats">
 					<span>{currentRoom.occupiedSeats}/{currentRoom.playerCount} pemain</span>
@@ -2384,6 +2877,18 @@
 		animation-delay: -0.6s;
 	}
 
+	.talk-trigger {
+		background: linear-gradient(135deg, rgba(80, 152, 111, 0.28), rgba(229, 201, 118, 0.12));
+	}
+
+	.talk-trigger span {
+		background: linear-gradient(145deg, #e5c05f, #5b9b70);
+	}
+
+	.talk-trigger i {
+		font-size: 0.68rem;
+	}
+
 	.friend-trigger b {
 		display: grid;
 		min-width: 22px;
@@ -2699,6 +3204,359 @@
 		padding: 16px;
 		transform-origin: top right;
 		animation: panel-pop 180ms ease-out;
+	}
+
+	.talk-layer {
+		justify-items: center;
+		padding-top: 68px;
+	}
+
+	.talk-panel {
+		position: relative;
+		z-index: 1;
+		display: grid;
+		width: min(980px, calc(100vw - 36px));
+		max-height: min(760px, calc(100vh - 96px));
+		overflow: hidden;
+		border: 1px solid rgba(248, 242, 228, 0.16);
+		border-radius: 14px;
+		background:
+			linear-gradient(145deg, rgba(16, 20, 15, 0.94), rgba(18, 14, 16, 0.92)), rgba(14, 13, 9, 0.92);
+		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.34);
+		animation: talk-panel-in 180ms ease-out;
+	}
+
+	.talk-panel::before {
+		position: absolute;
+		inset: -80px auto auto -80px;
+		width: 240px;
+		aspect-ratio: 1;
+		border-radius: 999px;
+		background: radial-gradient(circle, rgba(229, 201, 118, 0.18), transparent 64%);
+		content: '';
+		pointer-events: none;
+	}
+
+	.talk-head {
+		position: relative;
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 14px;
+		border-bottom: 1px solid rgba(248, 242, 228, 0.1);
+		padding: 16px;
+	}
+
+	.talk-body {
+		position: relative;
+		z-index: 1;
+		display: grid;
+		grid-template-columns: 300px minmax(0, 1fr);
+		min-height: 540px;
+	}
+
+	.talk-sidebar {
+		position: relative;
+		display: grid;
+		align-content: start;
+		gap: 12px;
+		overflow: hidden;
+		border-right: 1px solid rgba(248, 242, 228, 0.1);
+		padding: 14px;
+		background: rgba(248, 242, 228, 0.035);
+	}
+
+	.talk-orbit {
+		position: absolute;
+		inset: auto 20px 18px auto;
+		width: 92px;
+		height: 76px;
+		opacity: 0.18;
+		pointer-events: none;
+	}
+
+	.talk-orbit span,
+	.chat-cards span {
+		position: absolute;
+		width: 34px;
+		aspect-ratio: 0.72;
+		border: 1px solid rgba(248, 242, 228, 0.42);
+		border-radius: 6px;
+		background:
+			linear-gradient(145deg, rgba(248, 242, 228, 0.88), rgba(215, 205, 183, 0.76)), #f8f2e4;
+		box-shadow: 0 10px 20px rgba(0, 0, 0, 0.18);
+		animation: chat-card-drift 2.6s ease-in-out infinite alternate;
+	}
+
+	.talk-orbit span:nth-child(1),
+	.chat-cards span:nth-child(1) {
+		left: 0;
+		top: 12px;
+		transform: rotate(-12deg);
+	}
+
+	.talk-orbit span:nth-child(2),
+	.chat-cards span:nth-child(2) {
+		left: 28px;
+		top: 2px;
+		animation-delay: -0.7s;
+	}
+
+	.talk-orbit span:nth-child(3),
+	.chat-cards span:nth-child(3) {
+		left: 56px;
+		top: 14px;
+		transform: rotate(12deg);
+		animation-delay: -1.4s;
+	}
+
+	.talk-thread-list,
+	.talk-messages {
+		display: grid;
+		gap: 8px;
+		overflow-y: auto;
+		scrollbar-width: thin;
+	}
+
+	.talk-thread-list {
+		max-height: 480px;
+	}
+
+	.talk-thread-list button {
+		display: grid;
+		grid-template-columns: 38px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 10px;
+		min-height: 64px;
+		border: 1px solid rgba(248, 242, 228, 0.1);
+		border-radius: 10px;
+		background: rgba(14, 13, 9, 0.46);
+		color: #f8f2e4;
+		text-align: left;
+	}
+
+	.talk-thread-list button.active,
+	.talk-thread-list button:hover {
+		border-color: rgba(229, 201, 118, 0.4);
+		background: linear-gradient(135deg, rgba(229, 201, 118, 0.16), rgba(248, 242, 228, 0.06));
+	}
+
+	.talk-thread-list span {
+		display: grid;
+		width: 38px;
+		aspect-ratio: 1;
+		place-items: center;
+		border-radius: 999px;
+		background: linear-gradient(145deg, #e5c05f, #bd893c);
+		color: #171611;
+		font-size: 0.74rem;
+		font-weight: 950;
+	}
+
+	.talk-thread-list div,
+	.talk-thread-list strong,
+	.talk-thread-list small {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.talk-thread-list small,
+	.talk-thread-list time {
+		color: rgba(248, 242, 228, 0.62);
+		font-size: 0.72rem;
+		font-weight: 760;
+	}
+
+	.talk-chat {
+		display: grid;
+		grid-template-rows: minmax(0, 1fr) auto auto;
+		min-width: 0;
+		min-height: 0;
+		padding: 14px;
+		background:
+			linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+			linear-gradient(0deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+		background-size: 28px 28px;
+	}
+
+	.talk-messages {
+		align-content: end;
+		min-height: 0;
+		max-height: 430px;
+		padding: 4px 3px 12px;
+	}
+
+	.talk-message {
+		display: flex;
+		justify-content: flex-start;
+	}
+
+	.talk-message.mine {
+		justify-content: flex-end;
+	}
+
+	.talk-bubble {
+		display: grid;
+		width: min(78%, 520px);
+		gap: 7px;
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 12px;
+		padding: 10px;
+		background: rgba(14, 13, 9, 0.56);
+		box-shadow: 0 12px 24px rgba(0, 0, 0, 0.16);
+		animation: message-in 150ms ease-out;
+	}
+
+	.talk-message.mine .talk-bubble {
+		border-color: rgba(229, 201, 118, 0.22);
+		background: linear-gradient(135deg, rgba(229, 201, 118, 0.18), rgba(18, 18, 13, 0.72));
+	}
+
+	.talk-meta,
+	.talk-message-actions,
+	.reaction-row,
+	.reply-preview,
+	.composer-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.talk-meta {
+		justify-content: space-between;
+		color: rgba(248, 242, 228, 0.68);
+		font-size: 0.76rem;
+	}
+
+	.talk-bubble p {
+		overflow-wrap: anywhere;
+		color: #f8f2e4;
+		font-size: 0.92rem;
+		font-weight: 720;
+		line-height: 1.42;
+	}
+
+	.reply-chip,
+	.reply-preview {
+		border: 1px solid rgba(229, 201, 118, 0.18);
+		border-radius: 9px;
+		background: rgba(248, 242, 228, 0.06);
+		color: #f8f2e4;
+	}
+
+	.reply-chip {
+		display: grid;
+		min-height: 0;
+		justify-items: start;
+		padding: 8px;
+		text-align: left;
+	}
+
+	.reply-chip span,
+	.reply-preview span {
+		color: #e5c976;
+		font-size: 0.72rem;
+		font-weight: 950;
+	}
+
+	.reply-chip small,
+	.reply-preview small {
+		display: block;
+		overflow: hidden;
+		color: rgba(248, 242, 228, 0.72);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.talk-message-actions {
+		flex-wrap: wrap;
+		justify-content: space-between;
+	}
+
+	.talk-message-actions > button,
+	.reaction-row button {
+		min-height: 30px;
+		border-radius: 999px;
+		background: rgba(248, 242, 228, 0.08);
+		color: rgba(248, 242, 228, 0.76);
+		font-size: 0.72rem;
+	}
+
+	.reaction-row {
+		flex-wrap: wrap;
+	}
+
+	.reaction-row button.active {
+		background: #e5c05f;
+		color: #171611;
+	}
+
+	.reaction-row b {
+		margin-left: 4px;
+	}
+
+	.talk-composer {
+		display: grid;
+		gap: 8px;
+		border-top: 1px solid rgba(248, 242, 228, 0.1);
+		padding-top: 10px;
+	}
+
+	.reply-preview {
+		justify-content: space-between;
+		padding: 8px 9px;
+	}
+
+	.reply-preview div {
+		min-width: 0;
+	}
+
+	.reply-preview button {
+		min-height: 30px;
+		background: rgba(248, 242, 228, 0.1);
+		color: #f8f2e4;
+	}
+
+	.composer-row {
+		align-items: stretch;
+	}
+
+	.composer-row input {
+		min-width: 0;
+	}
+
+	.composer-row button {
+		min-width: 92px;
+	}
+
+	.talk-empty {
+		display: grid;
+		place-items: center;
+		gap: 14px;
+		min-height: 240px;
+		border: 1px dashed rgba(248, 242, 228, 0.16);
+		border-radius: 12px;
+		background: rgba(248, 242, 228, 0.04);
+		color: rgba(248, 242, 228, 0.72);
+		font-weight: 820;
+		text-align: center;
+	}
+
+	.talk-empty.fill {
+		min-height: 100%;
+	}
+
+	.chat-cards {
+		position: relative;
+		width: 96px;
+		height: 72px;
+	}
+
+	.share-note {
+		color: #e5c976;
 	}
 
 	.friend-panel::before {
@@ -3662,6 +4520,26 @@
 		}
 	}
 
+	@keyframes talk-panel-in {
+		from {
+			opacity: 0;
+			transform: translateY(14px) scale(0.985);
+		}
+	}
+
+	@keyframes chat-card-drift {
+		to {
+			transform: translateY(-7px) rotate(6deg);
+		}
+	}
+
+	@keyframes message-in {
+		from {
+			opacity: 0;
+			transform: translateY(8px);
+		}
+	}
+
 	@keyframes skeleton-sweep {
 		to {
 			background-position:
@@ -3813,6 +4691,66 @@
 			max-height: min(78vh, 620px);
 			overflow-y: auto;
 			transform-origin: bottom center;
+		}
+
+		.talk-layer {
+			align-items: end;
+			padding: 10px;
+		}
+
+		.talk-panel {
+			width: 100%;
+			max-height: calc(100vh - 20px);
+			border-radius: 12px;
+		}
+
+		.talk-head {
+			padding: 12px;
+		}
+
+		.talk-body {
+			grid-template-columns: 1fr;
+			min-height: min(78vh, 680px);
+		}
+
+		.talk-sidebar {
+			border-right: 0;
+			border-bottom: 1px solid rgba(248, 242, 228, 0.1);
+			padding: 10px;
+		}
+
+		.talk-thread-list {
+			display: flex;
+			max-height: none;
+			overflow-x: auto;
+			overflow-y: hidden;
+			padding-bottom: 4px;
+		}
+
+		.talk-thread-list button {
+			flex: 0 0 226px;
+		}
+
+		.talk-chat {
+			min-height: 420px;
+			padding: 10px;
+		}
+
+		.talk-messages {
+			max-height: 330px;
+		}
+
+		.talk-bubble {
+			width: min(92%, 520px);
+		}
+
+		.composer-row {
+			display: grid;
+			grid-template-columns: 1fr;
+		}
+
+		.composer-row button {
+			width: 100%;
 		}
 
 		.compact-results article {

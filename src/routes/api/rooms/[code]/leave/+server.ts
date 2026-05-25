@@ -1,11 +1,18 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { getDb, getUserFromSession, sessionCookieName } from '$lib/server/auth';
+import {
+	parseStoredGame,
+	removePlayerFromGame,
+	sanitizeGameForUser,
+	serializeGame
+} from '$lib/server/game-state';
 import { getRoomByCode, normalizeRoomCode } from '$lib/server/rooms';
 
 type LeaveRoomRow = {
 	id: string;
 	master_user_id: string;
 	status: 'Lobby' | 'Playing';
+	game_state: string | null;
 };
 
 type RemainingPlayerRow = {
@@ -23,7 +30,7 @@ export const POST: RequestHandler = async (event) => {
 
 	const code = normalizeRoomCode(event.params.code ?? '');
 	const room = await db
-		.prepare('SELECT id, master_user_id, status FROM rooms WHERE code = ?1')
+		.prepare('SELECT id, master_user_id, status, game_state FROM rooms WHERE code = ?1')
 		.bind(code)
 		.first<LeaveRoomRow>();
 
@@ -49,24 +56,36 @@ export const POST: RequestHandler = async (event) => {
 
 	const nextMasterId =
 		room.master_user_id === user.id ? remainingPlayers[0].user_id : room.master_user_id;
+	const storedGame = parseStoredGame(room.game_state);
+	const nextGame =
+		room.status === 'Playing' && storedGame ? removePlayerFromGame(storedGame, user.id) : null;
+	const shouldKeepPlaying = room.status === 'Playing' && remainingPlayers.length >= 2 && nextGame;
+	const nextStatus = shouldKeepPlaying ? 'Playing' : 'Lobby';
+	const nextGameState = shouldKeepPlaying ? serializeGame(nextGame) : null;
 
 	await db.batch([
 		db
 			.prepare(
 				`UPDATE rooms
 				SET master_user_id = ?1,
-					status = CASE WHEN status = 'Playing' THEN 'Lobby' ELSE status END,
-					game_state = CASE WHEN status = 'Playing' THEN NULL ELSE game_state END,
+					status = ?2,
+					game_state = ?3,
 					game_version = game_version + 1,
 					updated_at = CURRENT_TIMESTAMP
-				WHERE id = ?2`
+				WHERE id = ?4`
 			)
-			.bind(nextMasterId, room.id),
+			.bind(nextMasterId, nextStatus, nextGameState, room.id),
 		db.prepare("UPDATE room_players SET status = 'Ready' WHERE room_id = ?1").bind(room.id),
 		db
 			.prepare("UPDATE room_players SET status = 'Master' WHERE room_id = ?1 AND user_id = ?2")
 			.bind(room.id, nextMasterId)
 	]);
 
-	return json({ room: await getRoomByCode(db, code) });
+	return json({
+		room: await getRoomByCode(db, code),
+		game:
+			shouldKeepPlaying && nextGame && nextGame.players.some((player) => player.id === user.id)
+				? sanitizeGameForUser(nextGame, user.id)
+				: undefined
+	});
 };

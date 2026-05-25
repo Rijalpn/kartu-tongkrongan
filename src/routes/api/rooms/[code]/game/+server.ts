@@ -44,7 +44,10 @@ export const GET: RequestHandler = async (event) => {
 	const game = parseStoredGame(room.game_state);
 
 	if (room.status !== 'Playing' || !game) {
-		return json({ error: 'Match belum mulai.' }, { status: 409 });
+		return json(
+			{ error: 'Match belum mulai.', room: await getRoomByCode(db, code) },
+			{ status: 409 }
+		);
 	}
 
 	await touchRoomPlayer(db, room.id, user.id);

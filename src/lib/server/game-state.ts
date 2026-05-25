@@ -2,7 +2,8 @@ import { RANKS, SUITS, type Card } from '$lib/game/types';
 import {
 	createInitialLocalGame,
 	type LocalGameState,
-	type LocalPlayer
+	type LocalPlayer,
+	type LocalTable
 } from '$lib/game/local-round';
 
 export type PublicLocalPlayer = LocalPlayer & {
@@ -81,6 +82,33 @@ export function sanitizeGameForUser(state: LocalGameState, userId: string): Publ
 	};
 }
 
+export function removePlayerFromGame(state: LocalGameState, userId: string): LocalGameState {
+	const leavingPlayer = state.players.find((player) => player.id === userId);
+
+	if (!leavingPlayer) {
+		return state;
+	}
+
+	const players = state.players.filter((player) => player.id !== userId);
+	const order = state.order.filter((playerId) => playerId !== userId);
+	const activePlayerId = resolveActiveAfterLeave(state, userId, order, players);
+	const message = `${leavingPlayer.name} left the room. Table refreshed.`;
+
+	return {
+		...state,
+		players,
+		order,
+		activePlayerId,
+		table: emptyServerTable(),
+		skippedPlayerIds: state.skippedPlayerIds.filter((playerId) => playerId !== userId),
+		finishOrder: state.finishOrder.filter((playerId) => playerId !== userId),
+		roundOver: players.length <= 1 ? true : state.roundOver,
+		matchOver: players.length <= 1 ? true : state.matchOver,
+		message,
+		log: [message, ...state.log].slice(0, 9)
+	};
+}
+
 export function sanitizeCards(value: unknown): Card[] | null {
 	if (!Array.isArray(value) || value.length === 0 || value.length > 5) {
 		return null;
@@ -141,4 +169,42 @@ export async function persistMatchResults(
 				.run()
 		)
 	);
+}
+
+function resolveActiveAfterLeave(
+	state: LocalGameState,
+	userId: string,
+	order: string[],
+	players: LocalPlayer[]
+): string {
+	const currentActiveStillHere =
+		state.activePlayerId !== userId && order.includes(state.activePlayerId);
+
+	if (currentActiveStillHere) {
+		return state.activePlayerId;
+	}
+
+	const previousIndex = Math.max(0, state.order.indexOf(userId));
+	const unfinishedIds = new Set(
+		players.filter((player) => !player.finished).map((player) => player.id)
+	);
+
+	for (let offset = 0; offset <= state.order.length; offset += 1) {
+		const nextId = state.order[(previousIndex + offset) % state.order.length];
+
+		if (nextId !== userId && order.includes(nextId) && unfinishedIds.has(nextId)) {
+			return nextId;
+		}
+	}
+
+	return order[0] ?? players[0]?.id ?? state.activePlayerId;
+}
+
+function emptyServerTable(): LocalTable {
+	return {
+		combo: null,
+		cards: [],
+		playedById: null,
+		history: []
+	};
 }
