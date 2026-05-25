@@ -1,0 +1,49 @@
+# Kartu Tongkrongan
+
+Web card game prototype based on custom tongkrongan Capsa Banting rules.
+
+## Stack
+
+- SvelteKit + TypeScript
+- Cloudflare adapter for Workers
+- Vitest for game-rule tests
+- Lightweight HTML/CSS/SVG-style card visuals
+
+## Key Docs
+
+- [Rules Bible](docs/RULES_BIBLE.md)
+- [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
+
+## Development
+
+Install dependencies:
+
+```sh
+pnpm install
+```
+
+Start the local app:
+
+```sh
+pnpm dev
+```
+
+Run checks:
+
+```sh
+pnpm check
+pnpm lint
+pnpm test
+```
+
+Build for Cloudflare:
+
+```sh
+pnpm build
+```
+
+Preview the production build:
+
+```sh
+pnpm preview
+```
