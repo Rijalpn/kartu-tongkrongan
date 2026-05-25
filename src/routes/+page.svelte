@@ -1915,6 +1915,7 @@
 		padding: 0;
 		background: transparent;
 		touch-action: manipulation;
+		transform-origin: center bottom;
 		transition:
 			transform 150ms ease,
 			filter 150ms ease;
@@ -1936,6 +1937,10 @@
 
 	.card-button.selected {
 		z-index: 100;
+	}
+
+	.card-button.selected :global(.card-face) {
+		--selected-lift: -12px;
 	}
 
 	.movebar {
@@ -2194,11 +2199,28 @@
 			min-width: 0;
 			align-items: center;
 			justify-content: space-between;
-			padding: 8px 10px;
+			gap: 10px;
+			border-radius: 10px;
+			padding: 7px 10px;
+		}
+
+		.combo-readout span {
+			flex: 0 0 auto;
+			font-size: 0.8rem;
 		}
 
 		.combo-readout strong {
-			font-size: 0.96rem;
+			min-width: 0;
+			overflow: hidden;
+			font-size: 0.9rem;
+			text-align: right;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.hand-header {
+			gap: 10px;
+			margin-bottom: 8px;
 		}
 
 		.move-actions {
@@ -2223,9 +2245,13 @@
 			margin-left: var(--hand-overlap);
 		}
 
+		.hand.compact .card-button.selected {
+			transform: translateY(-6px) scale(1.035);
+		}
+
 		.hand-scroll {
-			padding-top: 14px;
-			padding-bottom: 12px;
+			padding-top: 12px;
+			padding-bottom: 10px;
 		}
 
 		.deck-stack,
@@ -2251,8 +2277,12 @@
 				--hand-overlap: clamp(-26px, -7.4vw, -22px);
 			}
 
+			.hand.compact .card-button.selected {
+				transform: translate3d(0, -5px, 0) scale(1.03);
+			}
+
 			.card-button.selected :global(.card-face) {
-				transform: translate3d(0, -8px, 0);
+				transform: translate3d(0, 0, 0);
 			}
 		}
 	}

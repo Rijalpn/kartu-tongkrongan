@@ -96,7 +96,8 @@
 
 	.card-face.selected {
 		filter: saturate(1.08);
-		transform: translateY(-12px) rotate(-1.2deg);
+		transform: translateY(var(--selected-lift, -12px)) rotate(var(--selected-rotate, -1.2deg))
+			scale(var(--selected-scale, 1));
 		box-shadow:
 			0 18px 34px rgba(8, 22, 14, 0.38),
 			0 0 0 3px rgba(222, 180, 92, 0.8);
@@ -225,16 +226,23 @@
 		.center-suit {
 			font-size: 1.16rem;
 		}
+
+		.card-face.selected {
+			--selected-lift: 0px;
+			--selected-rotate: 0deg;
+			--selected-scale: 1;
+			transform: translate3d(0, 0, 0);
+			box-shadow:
+				0 8px 18px rgba(8, 22, 14, 0.24),
+				0 0 0 2px rgba(222, 180, 92, 0.86),
+				0 0 14px rgba(222, 180, 92, 0.2);
+		}
 	}
 
 	@supports (-webkit-touch-callout: none) {
 		@media (max-width: 720px) {
 			.card-face {
 				--card-w: 47px;
-			}
-
-			.card-face.selected {
-				transform: translate3d(0, -8px, 0);
 			}
 		}
 	}
