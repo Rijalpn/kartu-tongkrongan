@@ -18,21 +18,22 @@
 	};
 </script>
 
-<article
+<span
 	class:red={card.suit === 'diamond' || card.suit === 'heart'}
 	class:selected
 	class="card-face"
+	aria-label={`${card.rank} ${suitName[card.suit]}`}
 >
-	<div class="corner">
+	<span class="corner">
 		<strong>{card.rank}</strong>
 		<span aria-label={suitName[card.suit]}>{suitGlyph[card.suit]}</span>
-	</div>
-	<div class="center" aria-hidden="true">{suitGlyph[card.suit]}</div>
-	<div class="corner bottom">
+	</span>
+	<span class="center" aria-hidden="true">{suitGlyph[card.suit]}</span>
+	<span class="corner bottom">
 		<strong>{card.rank}</strong>
 		<span>{suitGlyph[card.suit]}</span>
-	</div>
-</article>
+	</span>
+</span>
 
 <style>
 	.card-face {
