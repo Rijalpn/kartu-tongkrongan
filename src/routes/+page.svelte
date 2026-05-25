@@ -15,7 +15,8 @@
 		rankLocalPlayers,
 		skipActiveTurn,
 		startNextRound,
-		type LocalPlayer
+		type LocalPlayer,
+		type LocalTablePlay
 	} from '$lib/game/local-round';
 	import { TARGET_PRESETS } from '$lib/game/scoring';
 	import type { Card } from '$lib/game/types';
@@ -23,12 +24,13 @@
 	const playerCountOptions = [3, 4] as const;
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
-	const suitShort = {
-		diamond: 'D',
-		club: 'C',
-		heart: 'H',
-		spade: 'S'
-	} as const;
+	const hiddenCardCountAt = 5;
+	const dealTargets = [
+		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
+		{ x: '34vw', y: '-18vh', rotate: '11deg' },
+		{ x: '-36vw', y: '22vh', rotate: '8deg' },
+		{ x: '34vw', y: '22vh', rotate: '-8deg' }
+	] as const;
 
 	let target = $state(initialTarget);
 	let playerCount = $state<3 | 4>(initialPlayerCount);
@@ -37,6 +39,7 @@
 	);
 	let selectedCodes = $state<string[]>([]);
 	let activeScenarioId = $state<LocalScenarioId | null>(null);
+	let isDealing = $state(false);
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selectedCards = $derived(
@@ -45,6 +48,7 @@
 	let selectedCombo = $derived(evaluateCombo(selectedCards));
 	let selectedCanPlay = $derived(canBeat(game.table.combo, selectedCombo));
 	let rankedPlayers = $derived(rankLocalPlayers(game.players));
+	let tableHistory = $derived(game.table.history);
 	let tableOwner = $derived(
 		game.table.playedById
 			? game.players.find((player) => player.id === game.table.playedById)
@@ -65,7 +69,7 @@
 	);
 
 	function toggleCard(card: Card) {
-		if (game.roundOver || game.matchOver) {
+		if (game.roundOver || game.matchOver || isDealing) {
 			return;
 		}
 
@@ -76,6 +80,10 @@
 	}
 
 	function handlePlay() {
+		if (isDealing) {
+			return;
+		}
+
 		const result = playCards(game, game.activePlayerId, selectedCards);
 		game = result.state;
 
@@ -85,17 +93,35 @@
 	}
 
 	function handleSkip() {
+		if (isDealing) {
+			return;
+		}
+
 		const result = skipActiveTurn(game, game.activePlayerId);
 		game = result.state;
 		selectedCodes = [];
 	}
 
 	function handleNextRound() {
-		game = startNextRound(game);
+		if (isDealing || !game.roundOver || game.matchOver) {
+			return;
+		}
+
+		isDealing = true;
 		selectedCodes = [];
+		activeScenarioId = null;
+
+		window.setTimeout(() => {
+			game = startNextRound(game);
+			isDealing = false;
+		}, 920);
 	}
 
 	function handleNewMatch(nextPlayerCount = playerCount, nextTarget = target) {
+		if (isDealing) {
+			return;
+		}
+
 		playerCount = nextPlayerCount;
 		target = nextTarget;
 		game = createInitialLocalGame({ playerCount: nextPlayerCount, targetScore: nextTarget });
@@ -112,6 +138,10 @@
 	}
 
 	function handleScenario(scenarioId: LocalScenarioId) {
+		if (isDealing) {
+			return;
+		}
+
 		const loaded = loadLocalScenario(scenarioId, target);
 		game = loaded.state;
 		playerCount = loaded.state.players.length as 3 | 4;
@@ -126,8 +156,30 @@
 		return 'Waiting';
 	}
 
-	function shortCode(card: Card): string {
-		return `${card.rank}${suitShort[card.suit]}`;
+	function playerName(playerId: string): string {
+		return game.players.find((player) => player.id === playerId)?.name ?? playerId;
+	}
+
+	function publicCardStat(player: LocalPlayer): string {
+		if (player.finished) {
+			return `finished / ${player.score} pts`;
+		}
+
+		if (player.hand.length <= hiddenCardCountAt) {
+			return `cards hidden / ${player.score} pts`;
+		}
+
+		return `${player.hand.length} cards / ${player.score} pts`;
+	}
+
+	function tablePlayKey(play: LocalTablePlay, index: number): string {
+		return `${index}-${play.playedById}-${play.cards.map(cardCode).join('-')}`;
+	}
+
+	function dealStyle(index: number): string {
+		const targetPosition = dealTargets[index] ?? dealTargets[0];
+
+		return `--deal-index: ${index}; --deal-x: ${targetPosition.x}; --deal-y: ${targetPosition.y}; --deal-r: ${targetPosition.rotate};`;
 	}
 </script>
 
@@ -139,7 +191,7 @@
 	/>
 </svelte:head>
 
-<main class="playtest-shell">
+<main class:dealing={isDealing} class="playtest-shell">
 	<section class="game-zone" aria-label="Local test table">
 		<header class="topbar">
 			<div>
@@ -151,38 +203,69 @@
 
 		<section class="felt" aria-label="Meja permainan">
 			<div class="turn-ring" aria-label="Urutan giliran">
-				{#each game.players as player (player.id)}
+				{#each game.players as player, index (player.id)}
 					<article
 						class:active={player.id === game.activePlayerId && !game.roundOver}
 						class:finished={player.finished}
 						class="seat"
+						style={`--seat-order: ${index}`}
 					>
-						<span>{playerStatus(player)}</span>
+						<span class="seat-status"><i></i>{playerStatus(player)}</span>
 						<strong>{player.name}</strong>
-						<small>{player.hand.length} cards / {player.score} pts</small>
+						<small class:masked={player.hand.length <= hiddenCardCountAt && !player.finished}
+							>{publicCardStat(player)}</small
+						>
 					</article>
 				{/each}
 			</div>
 
 			<div class="center-pile">
-				<p>{game.table.combo ? 'Last combo' : 'Fresh table'}</p>
-				{#if game.table.cards.length > 0}
-					<div class="pile-cards" aria-label="Kartu tengah">
-						{#each game.table.cards as card (cardCode(card))}
-							<CardFace {card} />
+				<p>{tableHistory.length > 0 ? 'Table stack' : 'Fresh table'}</p>
+				{#if tableHistory.length > 0}
+					<div class="pile-track" aria-label="Kartu yang sudah keluar">
+						{#each tableHistory as play, index (tablePlayKey(play, index))}
+							<article
+								class:latest={index === tableHistory.length - 1}
+								class="pile-play"
+								style={`--pile-order: ${index}`}
+							>
+								<div class="pile-cards" aria-label={`Kartu ${comboLabel(play.combo)}`}>
+									{#each play.cards as card (`${index}-${cardCode(card)}`)}
+										<CardFace {card} mini={tableHistory.length > 2} />
+									{/each}
+								</div>
+								<div class="pile-meta">
+									<strong>{comboLabel(play.combo)}</strong>
+									<small>{playerName(play.playedById)}</small>
+								</div>
+							</article>
 						{/each}
 					</div>
 				{:else}
 					<div class="empty-pile">OPEN</div>
 				{/if}
-				<strong>{comboLabel(game.table.combo)}</strong>
+				<strong class="current-combo">{comboLabel(game.table.combo)}</strong>
 				{#if tableOwner}
 					<small>by {tableOwner.name}</small>
 				{/if}
 			</div>
+
+			{#if isDealing}
+				<div class="deal-overlay" aria-live="polite">
+					<div class="deck-stack" aria-hidden="true">
+						<span></span>
+						<span></span>
+						<span></span>
+					</div>
+					{#each game.players as player, index (player.id)}
+						<span class="deal-card" style={dealStyle(index)}></span>
+					{/each}
+					<strong>Shuffling deck</strong>
+				</div>
+			{/if}
 		</section>
 
-		<section class="hand-panel" aria-label="Active player hand">
+		<section class:disabled={isDealing} class="hand-panel" aria-label="Active player hand">
 			<div class="hand-header">
 				<div>
 					<p class="eyebrow">Active hand</p>
@@ -199,6 +282,7 @@
 					{#each activePlayer.hand as card (cardCode(card))}
 						<button
 							aria-pressed={selectedCodes.includes(cardCode(card))}
+							disabled={isDealing}
 							class:selected={selectedCodes.includes(cardCode(card))}
 							class="card-button"
 							type="button"
@@ -213,11 +297,16 @@
 			<div class="movebar">
 				<p>{game.message}</p>
 				<div class="move-actions">
-					<button disabled={!canPlaySelection} type="button" class="primary" onclick={handlePlay}>
+					<button
+						disabled={!canPlaySelection || isDealing}
+						type="button"
+						class="primary"
+						onclick={handlePlay}
+					>
 						Play
 					</button>
 					<button
-						disabled={!game.table.combo || game.roundOver || game.matchOver}
+						disabled={!game.table.combo || game.roundOver || game.matchOver || isDealing}
 						type="button"
 						class="secondary"
 						onclick={handleSkip}
@@ -225,7 +314,7 @@
 						Skip
 					</button>
 					<button
-						disabled={!game.roundOver || game.matchOver}
+						disabled={!game.roundOver || game.matchOver || isDealing}
 						type="button"
 						class="secondary"
 						onclick={handleNextRound}
@@ -252,6 +341,7 @@
 				{#each playerCountOptions as option (option)}
 					<button
 						class:chosen={playerCount === option}
+						disabled={isDealing}
 						type="button"
 						onclick={() => setPlayerCount(option)}
 					>
@@ -265,7 +355,12 @@
 			<p class="control-label">Target poin</p>
 			<div class="segmented">
 				{#each TARGET_PRESETS as preset (preset)}
-					<button class:chosen={target === preset} type="button" onclick={() => setTarget(preset)}>
+					<button
+						class:chosen={target === preset}
+						disabled={isDealing}
+						type="button"
+						onclick={() => setTarget(preset)}
+					>
 						{preset}
 					</button>
 				{/each}
@@ -276,6 +371,7 @@
 				step="5"
 				type="number"
 				value={target}
+				disabled={isDealing}
 				onchange={(event) => setTarget(Number(event.currentTarget.value) || 100)}
 			/>
 		</div>
@@ -293,6 +389,7 @@
 				{#each LOCAL_SCENARIOS as scenario (scenario.id)}
 					<button
 						class:chosen={activeScenarioId === scenario.id}
+						disabled={isDealing}
 						type="button"
 						onclick={() => handleScenario(scenario.id)}
 					>
@@ -316,7 +413,9 @@
 		</div>
 
 		<div class="actions">
-			<button type="button" class="primary" onclick={() => handleNewMatch()}>New match</button>
+			<button disabled={isDealing} type="button" class="primary" onclick={() => handleNewMatch()}
+				>New match</button
+			>
 		</div>
 
 		<div class="log-panel">
@@ -325,30 +424,16 @@
 				<p>{item}</p>
 			{/each}
 		</div>
-
-		<div class="debug-hands">
-			<h2>Hands</h2>
-			{#each game.players as player (player.id)}
-				<article>
-					<strong>{player.name}</strong>
-					<div>
-						{#each player.hand as card (cardCode(card))}
-							<span>{shortCode(card)}</span>
-						{/each}
-					</div>
-				</article>
-			{/each}
-		</div>
 	</aside>
 </main>
 
 <style>
 	.playtest-shell {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 360px;
-		gap: 24px;
+		grid-template-columns: minmax(0, 1fr) minmax(320px, 390px);
+		gap: 26px;
 		min-height: 100vh;
-		padding: 24px;
+		padding: 22px;
 	}
 
 	.game-zone,
@@ -361,14 +446,14 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 16px;
-		margin-bottom: 18px;
+		margin-bottom: 16px;
 	}
 
 	.eyebrow {
 		margin: 0 0 6px;
-		color: #d8c492;
+		color: #e5c976;
 		font-size: 0.76rem;
-		font-weight: 900;
+		font-weight: 950;
 		text-transform: uppercase;
 	}
 
@@ -379,8 +464,8 @@
 	}
 
 	h1 {
-		font-size: 2.1rem;
-		line-height: 1.05;
+		font-size: 2.18rem;
+		line-height: 1.02;
 	}
 
 	h2 {
@@ -391,39 +476,50 @@
 	.round-pill {
 		border: 1px solid rgba(248, 242, 228, 0.22);
 		border-radius: 999px;
-		padding: 10px 14px;
-		background: rgba(20, 18, 12, 0.42);
+		padding: 10px 15px;
+		background: rgba(18, 17, 13, 0.54);
 		color: #f8f2e4;
-		font-weight: 900;
+		font-weight: 950;
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 	}
 
 	.felt {
 		position: relative;
 		display: grid;
-		min-height: 510px;
+		min-height: 545px;
 		overflow: hidden;
-		border: 1px solid rgba(248, 242, 228, 0.18);
+		border: 1px solid rgba(248, 242, 228, 0.2);
 		border-radius: 18px;
 		background:
-			linear-gradient(90deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-			linear-gradient(0deg, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-			linear-gradient(145deg, #214d34 0%, #15351f 58%, #102318 100%);
+			linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+			linear-gradient(0deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+			linear-gradient(145deg, #205a3b 0%, #163b27 47%, #101b16 100%);
 		background-size:
-			26px 26px,
-			26px 26px,
+			28px 28px,
+			28px 28px,
 			auto;
 		box-shadow:
-			inset 0 0 0 10px rgba(11, 11, 8, 0.22),
-			0 24px 60px rgba(0, 0, 0, 0.26);
+			inset 0 0 0 12px rgba(9, 10, 8, 0.25),
+			inset 0 0 70px rgba(0, 0, 0, 0.2),
+			0 24px 60px rgba(0, 0, 0, 0.28);
 		place-items: center;
+	}
+
+	.felt::before {
+		position: absolute;
+		inset: 12px;
+		border: 1px solid rgba(229, 201, 118, 0.12);
+		border-radius: 13px;
+		content: '';
+		pointer-events: none;
 	}
 
 	.turn-ring {
 		position: absolute;
-		inset: 18px;
+		inset: 20px;
 		display: grid;
-		grid-template-columns: repeat(2, minmax(116px, 170px));
-		grid-template-rows: repeat(2, minmax(78px, auto));
+		grid-template-columns: repeat(2, minmax(128px, 190px));
+		grid-template-rows: repeat(2, minmax(82px, auto));
 		justify-content: space-between;
 		align-content: space-between;
 		pointer-events: none;
@@ -431,23 +527,48 @@
 
 	.seat {
 		display: grid;
-		gap: 4px;
+		gap: 5px;
+		min-width: 0;
 		border: 1px solid rgba(248, 242, 228, 0.14);
 		border-radius: 8px;
 		padding: 12px;
-		background: rgba(14, 13, 9, 0.6);
-		box-shadow: 0 10px 22px rgba(0, 0, 0, 0.22);
+		background:
+			linear-gradient(160deg, rgba(21, 23, 18, 0.88), rgba(12, 14, 11, 0.66)), rgba(14, 13, 9, 0.68);
+		box-shadow:
+			0 12px 24px rgba(0, 0, 0, 0.24),
+			inset 0 1px 0 rgba(255, 255, 255, 0.05);
+		animation: seat-in 320ms ease both;
+		animation-delay: calc(var(--seat-order) * 55ms);
 	}
 
 	.seat.active {
-		border-color: rgba(222, 180, 92, 0.86);
+		border-color: rgba(229, 201, 118, 0.92);
 		box-shadow:
-			0 10px 22px rgba(0, 0, 0, 0.22),
-			0 0 0 2px rgba(222, 180, 92, 0.34);
+			0 12px 24px rgba(0, 0, 0, 0.24),
+			0 0 0 2px rgba(229, 201, 118, 0.28),
+			0 0 24px rgba(229, 201, 118, 0.18);
 	}
 
 	.seat.finished {
 		border-color: rgba(118, 201, 141, 0.5);
+	}
+
+	.seat-status {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.seat-status i {
+		width: 7px;
+		aspect-ratio: 1;
+		border-radius: 999px;
+		background: rgba(248, 242, 228, 0.34);
+	}
+
+	.seat.active .seat-status i {
+		background: #e5c976;
+		box-shadow: 0 0 12px rgba(229, 201, 118, 0.55);
 	}
 
 	.seat span,
@@ -455,67 +576,198 @@
 	.brand-lockup small,
 	.standings small,
 	.combo-readout span {
-		color: rgba(248, 242, 228, 0.68);
+		color: rgba(248, 242, 228, 0.7);
 		font-size: 0.78rem;
 	}
 
+	.seat small.masked {
+		color: rgba(248, 242, 228, 0.56);
+		font-weight: 850;
+	}
+
 	.seat strong {
-		font-size: 1rem;
+		overflow: hidden;
+		font-size: 1.05rem;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.center-pile {
+		z-index: 1;
 		display: grid;
+		width: min(720px, calc(100vw - 96px));
 		justify-items: center;
 		gap: 10px;
-		padding: 28px;
+		padding: 30px;
 		text-align: center;
 	}
 
 	.center-pile p {
-		color: #d8c492;
+		color: #e5c976;
 		font-size: 0.76rem;
-		font-weight: 900;
+		font-weight: 950;
 		text-transform: uppercase;
+	}
+
+	.pile-track {
+		display: flex;
+		width: 100%;
+		max-width: 700px;
+		min-height: 160px;
+		align-items: end;
+		gap: 12px;
+		overflow-x: auto;
+		overflow-y: hidden;
+		padding: 14px 8px 18px;
+		scrollbar-width: thin;
+	}
+
+	.pile-play {
+		display: grid;
+		flex: 0 0 auto;
+		min-width: 156px;
+		justify-items: center;
+		gap: 8px;
+		border: 1px solid rgba(248, 242, 228, 0.1);
+		border-radius: 8px;
+		padding: 10px 10px 8px;
+		background: rgba(11, 12, 9, 0.34);
+		box-shadow: 0 12px 24px rgba(0, 0, 0, 0.2);
+		animation: pile-enter 220ms ease both;
+		animation-delay: calc(var(--pile-order) * 45ms);
+	}
+
+	.pile-play.latest {
+		border-color: rgba(229, 201, 118, 0.45);
+		background: rgba(26, 24, 15, 0.52);
 	}
 
 	.pile-cards {
 		display: flex;
-		width: min(460px, calc(100vw - 72px));
-		min-height: 116px;
+		min-height: 92px;
 		align-items: end;
 		justify-content: center;
+		padding-left: 24px;
 	}
 
 	.pile-cards :global(.card-face) {
-		margin-left: -18px;
+		margin-left: -24px;
 	}
 
 	.pile-cards :global(.card-face:first-child) {
 		margin-left: 0;
 	}
 
-	.empty-pile {
+	.pile-meta {
 		display: grid;
-		width: 150px;
-		aspect-ratio: 5 / 3;
-		place-items: center;
-		border: 1px dashed rgba(248, 242, 228, 0.42);
-		border-radius: 8px;
-		background: rgba(10, 12, 8, 0.22);
-		color: rgba(248, 242, 228, 0.62);
-		font-weight: 900;
+		justify-items: center;
+		gap: 2px;
+		text-transform: capitalize;
 	}
 
-	.center-pile strong {
+	.pile-meta strong,
+	.current-combo {
 		border-radius: 999px;
-		padding: 9px 14px;
-		background: rgba(11, 11, 8, 0.28);
+		padding: 8px 12px;
+		background: rgba(11, 11, 8, 0.34);
 		color: #f5df9f;
 		text-transform: capitalize;
 	}
 
-	.center-pile small {
+	.pile-meta strong {
+		padding: 5px 10px;
+		font-size: 0.82rem;
+	}
+
+	.center-pile small,
+	.pile-meta small {
 		color: rgba(248, 242, 228, 0.68);
+	}
+
+	.empty-pile {
+		display: grid;
+		width: 156px;
+		aspect-ratio: 5 / 3;
+		place-items: center;
+		border: 1px dashed rgba(248, 242, 228, 0.42);
+		border-radius: 8px;
+		background: rgba(10, 12, 8, 0.24);
+		color: rgba(248, 242, 228, 0.62);
+		font-weight: 950;
+	}
+
+	.deal-overlay {
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		display: grid;
+		overflow: hidden;
+		place-items: center;
+		background:
+			linear-gradient(115deg, rgba(13, 18, 14, 0.72), rgba(12, 12, 9, 0.32)), rgba(9, 11, 8, 0.32);
+	}
+
+	.deal-overlay strong {
+		position: absolute;
+		bottom: 28px;
+		border-radius: 999px;
+		padding: 9px 14px;
+		background: rgba(9, 10, 8, 0.58);
+		color: #f5df9f;
+		font-size: 0.86rem;
+		text-transform: uppercase;
+	}
+
+	.deck-stack,
+	.deal-card {
+		position: absolute;
+		width: 72px;
+		aspect-ratio: 5 / 7;
+		border-radius: 9px;
+	}
+
+	.deck-stack {
+		display: grid;
+		place-items: center;
+	}
+
+	.deck-stack span,
+	.deal-card {
+		grid-area: 1 / 1;
+		border: 1px solid rgba(248, 242, 228, 0.24);
+		background:
+			linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0 10%, transparent 10% 20%),
+			linear-gradient(45deg, rgba(13, 17, 13, 0.36) 0 25%, transparent 25% 50%),
+			linear-gradient(145deg, #d7b157, #7b2633 48%, #111710);
+		background-size:
+			14px 14px,
+			18px 18px,
+			auto;
+		box-shadow:
+			0 16px 28px rgba(0, 0, 0, 0.32),
+			inset 0 0 0 4px rgba(255, 255, 255, 0.1);
+	}
+
+	.deck-stack span:nth-child(1) {
+		transform: rotate(-8deg) translate(-5px, 1px);
+		animation: deck-shuffle-a 560ms ease-in-out infinite alternate;
+	}
+
+	.deck-stack span:nth-child(2) {
+		transform: rotate(4deg) translate(4px, -2px);
+		animation: deck-shuffle-b 560ms ease-in-out infinite alternate;
+	}
+
+	.deck-stack span:nth-child(3) {
+		transform: rotate(0deg);
+	}
+
+	.deal-card {
+		top: 50%;
+		left: 50%;
+		opacity: 0;
+		animation: deal-fly 860ms cubic-bezier(0.2, 0.72, 0.18, 1) both;
+		animation-delay: calc(var(--deal-index) * 90ms);
 	}
 
 	.hand-panel {
@@ -523,7 +775,14 @@
 		border: 1px solid rgba(248, 242, 228, 0.14);
 		border-radius: 12px;
 		padding: 14px;
-		background: rgba(14, 13, 9, 0.42);
+		background:
+			linear-gradient(145deg, rgba(20, 20, 15, 0.78), rgba(12, 16, 12, 0.54)), rgba(14, 13, 9, 0.42);
+		box-shadow: 0 18px 36px rgba(0, 0, 0, 0.16);
+		transition: opacity 160ms ease;
+	}
+
+	.hand-panel.disabled {
+		opacity: 0.72;
 	}
 
 	.hand-header {
@@ -538,7 +797,7 @@
 		display: grid;
 		justify-items: end;
 		gap: 2px;
-		min-width: 120px;
+		min-width: 128px;
 		border-radius: 8px;
 		padding: 9px 11px;
 		background: rgba(248, 242, 228, 0.08);
@@ -552,27 +811,47 @@
 	.hand-scroll {
 		overflow-x: auto;
 		overflow-y: hidden;
-		padding: 12px 0 16px;
+		padding: 14px 0 18px;
+		scrollbar-width: thin;
+	}
+
+	.hand-scroll::-webkit-scrollbar,
+	.pile-track::-webkit-scrollbar {
+		height: 8px;
+	}
+
+	.hand-scroll::-webkit-scrollbar-thumb,
+	.pile-track::-webkit-scrollbar-thumb {
+		border-radius: 999px;
+		background: rgba(248, 242, 228, 0.22);
 	}
 
 	.hand {
 		display: flex;
 		min-width: max-content;
 		align-items: end;
-		padding-left: 34px;
+		padding-left: 38px;
 	}
 
 	.card-button {
-		width: 76px;
-		height: 106px;
-		margin-left: -34px;
+		width: 78px;
+		height: 109px;
+		margin-left: -38px;
 		border: 0;
 		padding: 0;
 		background: transparent;
+		transition:
+			transform 150ms ease,
+			filter 150ms ease;
+	}
+
+	.card-button:hover:not(:disabled) {
+		filter: brightness(1.04);
+		transform: translateY(-4px);
 	}
 
 	.card-button:focus-visible {
-		outline: 3px solid #deb45c;
+		outline: 3px solid #e5c976;
 		outline-offset: 4px;
 	}
 
@@ -591,8 +870,9 @@
 
 	.movebar p {
 		min-width: 0;
-		color: rgba(248, 242, 228, 0.82);
-		font-weight: 700;
+		color: rgba(248, 242, 228, 0.84);
+		font-weight: 760;
+		line-height: 1.35;
 	}
 
 	.move-actions,
@@ -607,7 +887,15 @@
 		border: 0;
 		border-radius: 8px;
 		padding: 0 14px;
-		font-weight: 900;
+		font-weight: 950;
+		transition:
+			transform 140ms ease,
+			background-color 140ms ease,
+			opacity 140ms ease;
+	}
+
+	button:hover:not(:disabled) {
+		transform: translateY(-1px);
 	}
 
 	button:disabled {
@@ -617,7 +905,7 @@
 
 	.primary,
 	.segmented .chosen {
-		background: #deb45c;
+		background: #e5c05f;
 		color: #171611;
 	}
 
@@ -647,9 +935,9 @@
 		aspect-ratio: 1;
 		place-items: center;
 		border-radius: 8px;
-		background: #deb45c;
+		background: linear-gradient(145deg, #e5c05f, #bd893c);
 		color: #171611;
-		font-weight: 900;
+		font-weight: 950;
 	}
 
 	.setup-block {
@@ -663,7 +951,7 @@
 		border: 1px solid rgba(248, 242, 228, 0.12);
 		border-radius: 8px;
 		padding: 12px;
-		background: rgba(14, 13, 9, 0.28);
+		background: rgba(14, 13, 9, 0.3);
 	}
 
 	.scenario-block small {
@@ -674,7 +962,7 @@
 	}
 
 	.control-label {
-		font-weight: 900;
+		font-weight: 950;
 	}
 
 	.segmented {
@@ -704,7 +992,7 @@
 	}
 
 	.scenario-grid .chosen {
-		background: #deb45c;
+		background: #e5c05f;
 		color: #171611;
 	}
 
@@ -716,12 +1004,11 @@
 		padding: 0 12px;
 		background: rgba(20, 18, 12, 0.52);
 		color: #f8f2e4;
-		font-weight: 800;
+		font-weight: 850;
 	}
 
 	.standings,
-	.log-panel,
-	.debug-hands {
+	.log-panel {
 		display: grid;
 		gap: 8px;
 	}
@@ -738,7 +1025,7 @@
 	}
 
 	.standings article.winner {
-		border-color: rgba(222, 180, 92, 0.8);
+		border-color: rgba(229, 201, 118, 0.8);
 	}
 
 	.standings span {
@@ -747,9 +1034,9 @@
 		aspect-ratio: 1;
 		place-items: center;
 		border-radius: 999px;
-		background: rgba(222, 180, 92, 0.16);
+		background: rgba(229, 201, 118, 0.16);
 		color: #f5df9f;
-		font-weight: 900;
+		font-weight: 950;
 	}
 
 	.standings div {
@@ -768,8 +1055,7 @@
 		grid-auto-flow: row;
 	}
 
-	.log-panel,
-	.debug-hands {
+	.log-panel {
 		border-top: 1px solid rgba(248, 242, 228, 0.1);
 		padding-top: 14px;
 	}
@@ -780,32 +1066,64 @@
 		background: rgba(14, 13, 9, 0.42);
 		color: rgba(248, 242, 228, 0.74);
 		font-size: 0.86rem;
+		line-height: 1.35;
 	}
 
-	.debug-hands article {
-		display: grid;
-		gap: 6px;
-		border-radius: 8px;
-		padding: 9px 10px;
-		background: rgba(14, 13, 9, 0.34);
+	@keyframes pile-enter {
+		from {
+			opacity: 0;
+			transform: translateY(14px) scale(0.98);
+		}
+		to {
+			opacity: 1;
+			transform: translateY(0) scale(1);
+		}
 	}
 
-	.debug-hands div {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
+	@keyframes seat-in {
+		from {
+			opacity: 0;
+			transform: translateY(8px);
+		}
+		to {
+			opacity: 1;
+			transform: translateY(0);
+		}
 	}
 
-	.debug-hands span {
-		border-radius: 999px;
-		padding: 3px 7px;
-		background: rgba(248, 242, 228, 0.1);
-		color: rgba(248, 242, 228, 0.72);
-		font-size: 0.72rem;
-		font-weight: 800;
+	@keyframes deck-shuffle-a {
+		to {
+			transform: rotate(-14deg) translate(-10px, 2px);
+		}
 	}
 
-	@media (max-width: 1040px) {
+	@keyframes deck-shuffle-b {
+		to {
+			transform: rotate(11deg) translate(8px, -3px);
+		}
+	}
+
+	@keyframes deal-fly {
+		0% {
+			opacity: 0;
+			transform: translate(-50%, -50%) scale(0.78) rotate(0deg);
+		}
+		16% {
+			opacity: 1;
+		}
+		72% {
+			opacity: 1;
+			transform: translate(calc(-50% + var(--deal-x)), calc(-50% + var(--deal-y))) scale(0.9)
+				rotate(var(--deal-r));
+		}
+		100% {
+			opacity: 0;
+			transform: translate(calc(-50% + var(--deal-x)), calc(-50% + var(--deal-y))) scale(0.86)
+				rotate(var(--deal-r));
+		}
+	}
+
+	@media (max-width: 1080px) {
 		.playtest-shell {
 			grid-template-columns: 1fr;
 			padding: 16px;
@@ -816,9 +1134,13 @@
 			border-top: 1px solid rgba(248, 242, 228, 0.12);
 			padding: 18px 0 0;
 		}
+
+		.center-pile {
+			width: min(720px, calc(100vw - 48px));
+		}
 	}
 
-	@media (max-width: 620px) {
+	@media (max-width: 680px) {
 		.topbar,
 		.hand-header,
 		.movebar {
@@ -828,11 +1150,15 @@
 		}
 
 		h1 {
-			font-size: 1.65rem;
+			font-size: 1.68rem;
+		}
+
+		.round-pill {
+			padding: 8px 12px;
 		}
 
 		.felt {
-			min-height: 500px;
+			min-height: 530px;
 			border-radius: 12px;
 		}
 
@@ -846,12 +1172,38 @@
 			padding: 9px;
 		}
 
+		.seat strong {
+			font-size: 0.95rem;
+		}
+
+		.seat span,
+		.seat small {
+			font-size: 0.68rem;
+		}
+
+		.center-pile {
+			width: 100%;
+			max-width: 100%;
+			padding: 120px 10px 92px;
+		}
+
+		.pile-track {
+			min-height: 128px;
+			padding-inline: 2px;
+		}
+
+		.pile-play {
+			min-width: 126px;
+			padding: 8px;
+		}
+
 		.pile-cards {
-			min-height: 88px;
+			min-height: 78px;
+			padding-left: 18px;
 		}
 
 		.pile-cards :global(.card-face) {
-			margin-left: -14px;
+			margin-left: -18px;
 		}
 
 		.combo-readout {
@@ -866,13 +1218,29 @@
 		}
 
 		.card-button {
-			width: 56px;
-			height: 80px;
-			margin-left: -24px;
+			width: 59px;
+			height: 83px;
+			margin-left: -26px;
 		}
 
 		.hand {
-			padding-left: 24px;
+			padding-left: 26px;
+		}
+
+		.deck-stack,
+		.deal-card {
+			width: 58px;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		*::before,
+		*::after {
+			animation-duration: 1ms !important;
+			animation-iteration-count: 1 !important;
+			scroll-behavior: auto !important;
+			transition-duration: 1ms !important;
 		}
 	}
 </style>

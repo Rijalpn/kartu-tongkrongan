@@ -101,6 +101,9 @@ against the tongkrongan version instead of generic Capsa Banting rules.
 - If the active combo is unanswered by everyone else, control returns to the
   last player who played a valid combo.
 - The table refreshes and that player may play any valid combo.
+- Cards played during the same answer chain remain visible in the center stack.
+- The center stack clears only when the table refreshes, waris happens, or a new
+  round starts.
 
 ## Finish, Lawan, Waris
 
@@ -145,6 +148,7 @@ Final standing titles are permanent account history:
 - Accounts need username, avatar, persistent titles, and track record.
 - Room lobby needs target selection, player slots, ready/start flow, and exit.
 - Friend request can ship after the core room loop is stable.
+- Public card counts are hidden once a player's hand reaches 5 cards or fewer.
 - Realtime game state must be server-authoritative so players cannot fake
   hands or moves from the browser.
 

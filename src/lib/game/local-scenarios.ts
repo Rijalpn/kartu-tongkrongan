@@ -297,6 +297,7 @@ function scenarioState(options: ScenarioStateOptions): LocalGameState {
 
 function table(cards: Card[], playedById: PlayerId): LocalTable {
 	const combo = evaluateCombo(cards);
+	const sortedCards = sortCards(cards);
 
 	if (!combo) {
 		throw new Error('Invalid scenario table combo.');
@@ -304,8 +305,9 @@ function table(cards: Card[], playedById: PlayerId): LocalTable {
 
 	return {
 		combo,
-		cards: sortCards(cards),
-		playedById
+		cards: sortedCards,
+		playedById,
+		history: [{ combo, cards: sortedCards, playedById }]
 	};
 }
 

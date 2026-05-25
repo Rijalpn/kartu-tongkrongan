@@ -13,10 +13,17 @@ export type LocalPlayer = {
 	finished: boolean;
 };
 
+export type LocalTablePlay = {
+	combo: Combo;
+	cards: Card[];
+	playedById: PlayerId;
+};
+
 export type LocalTable = {
 	combo: Combo | null;
 	cards: Card[];
 	playedById: PlayerId | null;
+	history: LocalTablePlay[];
 };
 
 export type LocalGameState = {
@@ -156,10 +163,11 @@ export function playCards(
 			: state.finishOrder;
 
 	if (finishOrder.length >= nextPlayers.length - 1) {
+		const table = addTablePlay(state.table, combo, cards, playerId);
 		const finalState = completeNormalRound({
 			...state,
 			players: nextPlayers,
-			table: { combo, cards: sortCards(cards), playedById: playerId },
+			table,
 			skippedPlayerIds: [],
 			finishOrder
 		});
@@ -177,6 +185,7 @@ export function playCards(
 		playerId
 	);
 	const message = `${getPlayerName(nextPlayers, playerId)} plays ${comboLabel(combo)}.`;
+	const table = addTablePlay(state.table, combo, cards, playerId);
 
 	return {
 		ok: true,
@@ -186,7 +195,7 @@ export function playCards(
 				...state,
 				players: markFinished(nextPlayers, finishOrder),
 				activePlayerId,
-				table: { combo, cards: sortCards(cards), playedById: playerId },
+				table,
 				skippedPlayerIds: [],
 				finishOrder,
 				message
@@ -428,7 +437,25 @@ function emptyTable(): LocalTable {
 	return {
 		combo: null,
 		cards: [],
-		playedById: null
+		playedById: null,
+		history: []
+	};
+}
+
+function addTablePlay(
+	table: LocalTable,
+	combo: Combo,
+	cards: Card[],
+	playedById: PlayerId
+): LocalTable {
+	const sortedCards = sortCards(cards);
+	const play = { combo, cards: sortedCards, playedById };
+
+	return {
+		combo,
+		cards: sortedCards,
+		playedById,
+		history: [...table.history, play]
 	};
 }
 

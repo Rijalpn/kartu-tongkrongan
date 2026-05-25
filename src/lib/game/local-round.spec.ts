@@ -25,18 +25,40 @@ describe('local gameplay prototype flow', () => {
 		expect(result.ok).toBe(true);
 		expect(result.state.table.combo?.kind).toBe('single');
 		expect(result.state.table.playedById).toBe('p1');
+		expect(result.state.table.history).toHaveLength(1);
 		expect(result.state.activePlayerId).toBe('p2');
 		expect(result.state.players[0].hand).toHaveLength(1);
+	});
+
+	it('keeps played cards stacked until the table refreshes', () => {
+		const state = makeState({
+			activePlayerId: 'p1',
+			players: [
+				player('p1', [card('3', 'diamond'), card('9', 'heart')]),
+				player('p2', [card('4', 'diamond'), card('10', 'heart')]),
+				player('p3', [card('5', 'diamond')])
+			]
+		});
+
+		const firstPlay = playCards(state, 'p1', [card('3', 'diamond')]).state;
+		const secondPlay = playCards(firstPlay, 'p2', [card('4', 'diamond')]).state;
+		const firstSkip = skipActiveTurn(secondPlay, 'p3').state;
+		const refresh = skipActiveTurn(firstSkip, 'p1').state;
+
+		expect(secondPlay.table.history.map((play) => play.playedById)).toEqual(['p1', 'p2']);
+		expect(secondPlay.table.history.map((play) => play.cards[0])).toEqual([
+			card('3', 'diamond'),
+			card('4', 'diamond')
+		]);
+		expect(refresh.activePlayerId).toBe('p2');
+		expect(refresh.table.history).toHaveLength(0);
+		expect(refresh.table.combo).toBeNull();
 	});
 
 	it('refreshes the table back to the last non-finished player after everyone else skips', () => {
 		const state = makeState({
 			activePlayerId: 'p2',
-			table: {
-				combo: evaluateCombo([card('7', 'heart')]),
-				cards: [card('7', 'heart')],
-				playedById: 'p1'
-			},
+			table: table([card('7', 'heart')], 'p1'),
 			players: [
 				player('p1', [card('9', 'diamond')]),
 				player('p2', [card('3', 'diamond')]),
@@ -57,11 +79,7 @@ describe('local gameplay prototype flow', () => {
 		const state = makeState({
 			activePlayerId: 'p2',
 			finishOrder: ['p1'],
-			table: {
-				combo: evaluateCombo([card('2', 'spade')]),
-				cards: [card('2', 'spade')],
-				playedById: 'p1'
-			},
+			table: table([card('2', 'spade')], 'p1'),
 			players: [
 				player('p1', [], true),
 				player('p2', [card('3', 'diamond')]),
@@ -80,23 +98,16 @@ describe('local gameplay prototype flow', () => {
 	it('lets five-card four of a kind beat a full house as a normal play', () => {
 		const state = makeState({
 			activePlayerId: 'p2',
-			table: {
-				combo: evaluateCombo([
-					card('K', 'diamond'),
-					card('K', 'club'),
-					card('K', 'heart'),
-					card('8', 'diamond'),
-					card('8', 'spade')
-				]),
-				cards: [
+			table: table(
+				[
 					card('K', 'diamond'),
 					card('K', 'club'),
 					card('K', 'heart'),
 					card('8', 'diamond'),
 					card('8', 'spade')
 				],
-				playedById: 'p1'
-			},
+				'p1'
+			),
 			players: [
 				player('p1', [card('3', 'diamond')]),
 				player('p2', [
@@ -130,11 +141,7 @@ describe('local gameplay prototype flow', () => {
 		const state = makeState({
 			activePlayerId: 'p2',
 			finishOrder: ['p1'],
-			table: {
-				combo: evaluateCombo([card('3', 'diamond')]),
-				cards: [card('3', 'diamond')],
-				playedById: 'p1'
-			},
+			table: table([card('3', 'diamond')], 'p1'),
 			players: [
 				player('p1', [], true),
 				player('p2', [card('4', 'diamond')]),
@@ -162,7 +169,7 @@ function makeState(overrides: Partial<LocalGameState>): LocalGameState {
 		players,
 		order: players.map((testPlayer) => testPlayer.id),
 		activePlayerId: players[0].id,
-		table: { combo: null, cards: [], playedById: null },
+		table: { combo: null, cards: [], playedById: null, history: [] },
 		skippedPlayerIds: [],
 		finishOrder: [],
 		targetScore: 100,
@@ -190,4 +197,19 @@ function player(id: PlayerId, hand: Card[], finished = false): LocalPlayer {
 
 function card(rank: Rank, suit: Suit): Card {
 	return { rank, suit };
+}
+
+function table(cards: Card[], playedById: PlayerId): LocalGameState['table'] {
+	const combo = evaluateCombo(cards);
+
+	if (!combo) {
+		throw new Error('Invalid test combo.');
+	}
+
+	return {
+		combo,
+		cards,
+		playedById,
+		history: [{ combo, cards, playedById }]
+	};
 }

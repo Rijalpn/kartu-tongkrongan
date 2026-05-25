@@ -21,6 +21,8 @@
 - Deal cards for 3-4 players.
 - Let a player select cards, play, skip, refresh table, finish round, and score.
 - Keep all rules enforced through the engine, not through UI-only checks.
+- Keep a visible center stack for the current answer chain and hide public card
+  counts at 5 cards or fewer.
 
 ## Phase 3: Realtime Private Rooms
 
@@ -37,6 +39,7 @@
 ## Phase 5: Polish
 
 - Add animation, sound toggles, mobile hand ergonomics, and PWA install.
+- Add shuffle/deal animation after a round ends and before the next hand starts.
 - Add more automated tests around waris/lawan, four of a kind, and score
   tiebreakers.
 - Run browser checks across desktop and mobile viewports.

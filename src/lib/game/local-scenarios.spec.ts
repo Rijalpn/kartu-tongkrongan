@@ -14,6 +14,7 @@ describe('local scenario loader', () => {
 
 			expect(activePlayer, scenario.id).toBeDefined();
 			expect(loaded.state.table.combo, scenario.id).toBeTruthy();
+			expect(loaded.state.table.history, scenario.id).toHaveLength(1);
 			expect(loaded.state.players).toHaveLength(4);
 			expect(loaded.state.targetScore).toBe(100);
 		}
@@ -53,6 +54,7 @@ describe('local scenario loader', () => {
 		expect(result.ok).toBe(true);
 		expect(result.state.table.combo?.kind).toBe('fourOfAKind');
 		expect(result.state.table.cards).toHaveLength(5);
+		expect(result.state.table.history).toHaveLength(2);
 		expect(result.state.roundOver).toBe(false);
 	});
 
@@ -64,6 +66,7 @@ describe('local scenario loader', () => {
 		const afterBima = skipActiveTurn(afterDimas, 'p4').state;
 
 		expect(afterBima.table.combo).toBeNull();
+		expect(afterBima.table.history).toHaveLength(0);
 		expect(afterBima.activePlayerId).toBe('p2');
 		expect(afterBima.message).toContain('waris');
 	});
