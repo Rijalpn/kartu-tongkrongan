@@ -17,6 +17,21 @@ type FriendSearchRow = {
 	requester_id: string | null;
 };
 
+function relationshipFor(
+	row: FriendSearchRow,
+	currentUserId: string
+): 'sent' | 'incoming' | 'friend' | null {
+	if (!row.request_status) {
+		return null;
+	}
+
+	if (row.request_status === 'accepted') {
+		return 'friend';
+	}
+
+	return row.requester_id === currentUserId ? 'sent' : 'incoming';
+}
+
 export const GET: RequestHandler = async (event) => {
 	const db = getDb(event);
 	const user = await getUserFromSession(db, event.cookies.get(sessionCookieName));
@@ -61,7 +76,7 @@ export const GET: RequestHandler = async (event) => {
 	const users =
 		results.results?.map((row) => ({
 			...toPublicUser(row),
-			relationship: row.request_status ? (row.requester_id === user.id ? 'sent' : 'incoming') : null
+			relationship: relationshipFor(row, user.id)
 		})) ?? [];
 
 	return json({ users });

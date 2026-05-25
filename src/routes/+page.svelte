@@ -18,7 +18,7 @@
 	import type { Card } from '$lib/game/types';
 
 	type ScreenMode = 'auth' | 'home' | 'room' | 'table';
-	type AuthMode = 'register' | 'login';
+	type AuthMode = 'choice' | 'register' | 'login';
 	type DrawerMode = 'standings' | 'log' | 'room' | null;
 	type RoomStatus = 'Lobby' | 'Playing';
 
@@ -42,7 +42,9 @@
 	type RoomInfo = {
 		code: string;
 		masterName: string;
+		masterUserId: string;
 		playerCount: 3 | 4;
+		occupiedSeats: number;
 		targetScore: number;
 		roundsPlayed: number;
 		totalMoves: number;
@@ -56,7 +58,7 @@
 	};
 
 	type FriendSearchResult = UserProfile & {
-		relationship: 'sent' | 'incoming' | null;
+		relationship: 'sent' | 'incoming' | 'friend' | null;
 	};
 
 	type FriendSearchResponse = {
@@ -66,6 +68,22 @@
 
 	type FriendRequestResponse = {
 		user?: FriendSearchResult;
+		error?: string;
+	};
+
+	type FriendRequestItem = {
+		id: string;
+		user: UserProfile;
+	};
+
+	type FriendRequestsResponse = {
+		incoming?: FriendRequestItem[];
+		sent?: FriendRequestItem[];
+		error?: string;
+	};
+
+	type RoomResponse = {
+		room?: RoomInfo;
 		error?: string;
 	};
 
@@ -82,7 +100,7 @@
 	] as const;
 
 	let screenMode = $state<ScreenMode>('auth');
-	let authMode = $state<AuthMode>('register');
+	let authMode = $state<AuthMode>('choice');
 	let registerStep = $state<'credentials' | 'username'>('credentials');
 	let authEmail = $state('');
 	let authPassword = $state('');
@@ -96,6 +114,9 @@
 	let playerCount = $state<3 | 4>(initialPlayerCount);
 	let joinCode = $state('');
 	let currentRoom = $state<RoomInfo | null>(null);
+	let roomLoading = $state(false);
+	let roomNotice = $state('');
+	let roomPollHandle = $state<number | null>(null);
 
 	let game = $state(
 		createInitialLocalGame({ playerCount: initialPlayerCount, targetScore: initialTarget })
@@ -107,8 +128,12 @@
 	let friendSearch = $state('');
 	let friendNotice = $state('');
 	let friendLoading = $state(false);
+	let friendInboxLoading = $state(false);
 	let friendRequestingId = $state<string | null>(null);
 	let friendResults = $state<FriendSearchResult[]>([]);
+	let friendIncoming = $state<FriendRequestItem[]>([]);
+	let friendSent = $state<FriendRequestItem[]>([]);
+	let friendPollHandle = $state<number | null>(null);
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selectedCards = $derived(
@@ -139,10 +164,10 @@
 		selectedCards.length > 0 && selectedCanPlay && !game.roundOver && !game.matchOver
 	);
 	let isRoomMaster = $derived(
-		Boolean(profile && currentRoom && profile.username === currentRoom.masterName)
+		Boolean(profile && currentRoom && profile.id === currentRoom.masterUserId)
 	);
 	let roomPlayers = $derived(
-		currentRoom?.status === 'Playing'
+		currentRoom?.status === 'Playing' && screenMode === 'table'
 			? game.players.map(
 					(playerItem, index): RoomPlayer => ({
 						name: playerItem.name,
@@ -162,9 +187,15 @@
 	let drawerTitle = $derived(
 		drawerMode === 'standings' ? 'Standings' : drawerMode === 'room' ? 'Room info' : 'Log'
 	);
+	let friendBadge = $derived(friendIncoming.length);
 
 	onMount(() => {
 		void restoreSession();
+
+		return () => {
+			stopFriendPolling();
+			stopRoomPolling();
+		};
 	});
 
 	async function restoreSession() {
@@ -178,6 +209,10 @@
 
 	async function submitAuth() {
 		if (authLoading) {
+			return;
+		}
+
+		if (authMode === 'choice') {
 			return;
 		}
 
@@ -277,6 +312,8 @@
 		profile = user;
 		authError = '';
 		screenMode = 'home';
+		startFriendPolling();
+		void refreshFriendRequests();
 	}
 
 	async function callAuth(path: string, init?: RequestInit): Promise<AuthResponse> {
@@ -321,12 +358,15 @@
 
 	async function logout() {
 		await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+		stopFriendPolling();
+		stopRoomPolling();
 		profile = null;
 		authName = '';
 		authEmail = '';
 		authPassword = '';
 		authConfirmPassword = '';
 		authError = '';
+		authMode = 'choice';
 		registerStep = 'credentials';
 		currentRoom = null;
 		selectedCodes = [];
@@ -334,29 +374,37 @@
 		closeFriendPanel();
 		friendSearch = '';
 		friendResults = [];
+		friendIncoming = [];
+		friendSent = [];
 		screenMode = 'auth';
 	}
 
-	function createRoom() {
+	async function createRoom() {
 		if (!profile) {
 			screenMode = 'auth';
 			return;
 		}
 
-		const room = makeRoom({
-			code: generateRoomCode(),
-			masterName: profile.username,
-			playerCount,
-			targetScore: target,
-			status: 'Lobby'
+		roomLoading = true;
+		roomNotice = '';
+		const result = await callRoom('/api/rooms', {
+			method: 'POST',
+			body: JSON.stringify({ playerCount, targetScore: target })
 		});
+		roomLoading = false;
 
-		currentRoom = room;
-		resetLocalGame(room.playerCount, room.targetScore);
+		if (result.error || !result.room) {
+			roomNotice = result.error ?? 'Room gagal dibuat.';
+			return;
+		}
+
+		applyRoom(result.room);
+		resetLocalGame(result.room.playerCount, result.room.targetScore);
+		startRoomPolling(result.room.code);
 		screenMode = 'room';
 	}
 
-	function joinRoomByCode() {
+	async function joinRoomByCode() {
 		if (!profile) {
 			screenMode = 'auth';
 			return;
@@ -364,90 +412,42 @@
 
 		const code = joinCode.trim().toUpperCase();
 		if (code.length < 4) {
+			roomNotice = 'Kode room belum valid.';
 			return;
 		}
 
-		currentRoom = makeRoom({
-			code,
-			masterName: 'Master Room',
-			playerCount: 4,
-			targetScore: target,
-			status: 'Lobby',
-			joinedName: profile.username
+		roomLoading = true;
+		roomNotice = '';
+		const result = await callRoom('/api/rooms/join', {
+			method: 'POST',
+			body: JSON.stringify({ code })
 		});
-		resetLocalGame(4, target);
+		roomLoading = false;
+
+		if (result.error || !result.room) {
+			roomNotice = result.error ?? 'Room gagal dibuka.';
+			return;
+		}
+
+		applyRoom(result.room);
+		resetLocalGame(result.room.playerCount, result.room.targetScore);
+		startRoomPolling(result.room.code);
 		screenMode = 'room';
 	}
 
-	function makeRoom(options: {
-		code: string;
-		masterName: string;
-		playerCount: 3 | 4;
-		targetScore: number;
-		status: RoomStatus;
-		joinedName?: string;
-	}): RoomInfo {
-		const primaryName = options.joinedName ?? options.masterName;
-		const players: RoomPlayer[] = [
-			{
-				name: primaryName,
-				avatar: profile?.avatar ?? avatarForName(primaryName),
-				title: profile?.title ?? 'Unranked',
-				status: options.joinedName ? 'Ready' : 'Master',
-				score: 0
-			}
-		];
-
-		for (let index = players.length; index < options.playerCount; index += 1) {
-			players.push({
-				name: `Seat ${index + 1}`,
-				avatar: avatarForName(`Seat ${index + 1}`, index),
-				title: 'Waiting',
-				status: 'Waiting',
-				score: 0
-			});
-		}
-
-		return {
-			code: options.code,
-			masterName: options.masterName,
-			playerCount: options.playerCount,
-			targetScore: options.targetScore,
-			roundsPlayed: 0,
-			totalMoves: 0,
-			status: options.status,
-			players
-		};
-	}
-
-	function generateRoomCode(): string {
-		return Array.from(
-			{ length: 5 },
-			() => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]
-		)
-			.join('')
-			.slice(0, 5);
-	}
-
-	function setTarget(nextTarget: number) {
+	async function setTarget(nextTarget: number) {
 		target = clampTarget(nextTarget);
 
 		if (currentRoom && isRoomMaster && currentRoom.status === 'Lobby') {
-			currentRoom = { ...currentRoom, targetScore: target };
+			await updateRoomSettings(currentRoom.playerCount, target);
 		}
 	}
 
-	function setPlayerCount(nextPlayerCount: 3 | 4) {
+	async function setPlayerCount(nextPlayerCount: 3 | 4) {
 		playerCount = nextPlayerCount;
 
 		if (currentRoom && isRoomMaster && currentRoom.status === 'Lobby') {
-			currentRoom = makeRoom({
-				code: currentRoom.code,
-				masterName: currentRoom.masterName,
-				playerCount: nextPlayerCount,
-				targetScore: currentRoom.targetScore,
-				status: currentRoom.status
-			});
+			await updateRoomSettings(nextPlayerCount, currentRoom.targetScore);
 		}
 	}
 
@@ -459,15 +459,95 @@
 		return Math.max(10, Math.round(value));
 	}
 
-	function openExistingRoom() {
+	async function openExistingRoom() {
 		if (currentRoom) {
+			await refreshCurrentRoom();
+			startRoomPolling(currentRoom.code);
 			screenMode = 'room';
+		}
+	}
+
+	function applyRoom(room: RoomInfo) {
+		currentRoom = room;
+		playerCount = room.playerCount;
+		target = room.targetScore;
+		joinCode = room.code;
+	}
+
+	async function updateRoomSettings(nextPlayerCount: 3 | 4, nextTarget: number) {
+		if (!currentRoom) return;
+
+		roomLoading = true;
+		const result = await callRoom(`/api/rooms/${currentRoom.code}`, {
+			method: 'PATCH',
+			body: JSON.stringify({ playerCount: nextPlayerCount, targetScore: nextTarget })
+		});
+		roomLoading = false;
+
+		if (result.error || !result.room) {
+			roomNotice = result.error ?? 'Setting room gagal diupdate.';
+			return;
+		}
+
+		roomNotice = '';
+		applyRoom(result.room);
+	}
+
+	async function refreshCurrentRoom() {
+		if (!currentRoom) return;
+
+		const result = await callRoom(`/api/rooms/${currentRoom.code}`);
+
+		if (result.room) {
+			applyRoom(result.room);
+			if (result.room.status === 'Playing' && screenMode === 'room') {
+				resetLocalGame(result.room.playerCount, result.room.targetScore);
+				screenMode = 'table';
+			}
+		}
+	}
+
+	function startRoomPolling(code: string) {
+		stopRoomPolling();
+		roomPollHandle = window.setInterval(() => {
+			if (currentRoom?.code === code) {
+				void refreshCurrentRoom();
+			}
+		}, 2500);
+	}
+
+	function stopRoomPolling() {
+		if (roomPollHandle !== null) {
+			window.clearInterval(roomPollHandle);
+			roomPollHandle = null;
+		}
+	}
+
+	async function callRoom(path: string, init?: RequestInit): Promise<RoomResponse> {
+		try {
+			const response = await fetch(path, {
+				...init,
+				headers: {
+					...(init?.body ? { 'content-type': 'application/json' } : {}),
+					...(init?.headers ?? {})
+				}
+			});
+			const result = (await response.json().catch(() => ({}))) as RoomResponse;
+
+			if (!response.ok) {
+				return { error: result.error ?? 'Room service belum siap.' };
+			}
+
+			return result;
+		} catch {
+			return { error: 'Koneksi room gagal.' };
 		}
 	}
 
 	function openFriendPanel() {
 		friendPanelOpen = true;
 		friendNotice = '';
+		void refreshFriendRequests();
 	}
 
 	function closeFriendPanel() {
@@ -475,6 +555,33 @@
 		friendNotice = '';
 		friendLoading = false;
 		friendRequestingId = null;
+	}
+
+	function startFriendPolling() {
+		stopFriendPolling();
+		friendPollHandle = window.setInterval(() => {
+			void refreshFriendRequests();
+		}, 5000);
+	}
+
+	function stopFriendPolling() {
+		if (friendPollHandle !== null) {
+			window.clearInterval(friendPollHandle);
+			friendPollHandle = null;
+		}
+	}
+
+	async function refreshFriendRequests() {
+		if (!profile) return;
+
+		friendInboxLoading = true;
+		const result = await callFriend<FriendRequestsResponse>('/api/friends/requests');
+		friendInboxLoading = false;
+
+		if (!result.error) {
+			friendIncoming = result.incoming ?? [];
+			friendSent = result.sent ?? [];
+		}
 	}
 
 	async function searchFriendByUsername() {
@@ -529,6 +636,24 @@
 		const updatedUser = result.user ?? { ...user, relationship: 'sent' as const };
 		friendResults = friendResults.map((item) => (item.id === user.id ? updatedUser : item));
 		friendNotice = `Request ke ${updatedUser.username} terkirim.`;
+		void refreshFriendRequests();
+	}
+
+	async function respondFriendRequest(requestId: string, action: 'accept' | 'decline') {
+		friendRequestingId = requestId;
+		const result = await callFriend<{ ok?: boolean; error?: string }>('/api/friends/requests', {
+			method: 'PATCH',
+			body: JSON.stringify({ requestId, action })
+		});
+		friendRequestingId = null;
+
+		if (result.error) {
+			friendNotice = result.error;
+			return;
+		}
+
+		friendNotice = action === 'accept' ? 'Friend request diterima.' : 'Friend request ditolak.';
+		await refreshFriendRequests();
 	}
 
 	async function callFriend<T extends { error?: string }>(
@@ -559,17 +684,32 @@
 		currentRoom = null;
 		selectedCodes = [];
 		drawerMode = null;
+		roomNotice = '';
+		stopRoomPolling();
 		screenMode = 'home';
 	}
 
-	function startMatch() {
+	async function startMatch() {
 		if (!currentRoom) {
-			createRoom();
+			await createRoom();
 			return;
 		}
 
+		if (currentRoom.status === 'Lobby') {
+			roomLoading = true;
+			roomNotice = '';
+			const result = await callRoom(`/api/rooms/${currentRoom.code}/start`, { method: 'POST' });
+			roomLoading = false;
+
+			if (result.error || !result.room) {
+				roomNotice = result.error ?? 'Match gagal dimulai.';
+				return;
+			}
+
+			applyRoom(result.room);
+		}
+
 		resetLocalGame(currentRoom.playerCount, currentRoom.targetScore);
-		currentRoom = { ...currentRoom, status: 'Playing' };
 		screenMode = 'table';
 	}
 
@@ -728,111 +868,132 @@
 				<div>
 					<p class="eyebrow">Clash Deck</p>
 					<h1>
-						{authMode === 'login'
-							? 'Login'
-							: registerStep === 'username'
-								? 'Buat username'
-								: 'Daftar akun'}
+						{authMode === 'choice'
+							? 'Clash Deck'
+							: authMode === 'login'
+								? 'Login'
+								: registerStep === 'username'
+									? 'Buat username'
+									: 'Daftar akun'}
 					</h1>
 				</div>
 			</div>
 
-			<div class="auth-tabs">
-				<button
-					class:chosen={authMode === 'register'}
-					type="button"
-					onclick={() => switchAuthMode('register')}>Register</button
-				>
-				<button
-					class:chosen={authMode === 'login'}
-					type="button"
-					onclick={() => switchAuthMode('login')}>Login</button
-				>
-			</div>
+			{#if authMode === 'choice'}
+				<div class="auth-choice">
+					<div class="choice-deck" aria-hidden="true">
+						<span>♠</span>
+						<span>♥</span>
+						<span>♦</span>
+					</div>
+					<p>Masuk ke room, cari teman, lalu mulai duel kartu tongkrongan lu.</p>
+					<div class="auth-choice-actions">
+						<button class="primary" type="button" onclick={() => switchAuthMode('register')}>
+							Register
+						</button>
+						<button class="secondary" type="button" onclick={() => switchAuthMode('login')}>
+							Login
+						</button>
+					</div>
+				</div>
+			{:else}
+				<div class="auth-tabs">
+					<button
+						class:chosen={authMode === 'register'}
+						type="button"
+						onclick={() => switchAuthMode('register')}>Register</button
+					>
+					<button
+						class:chosen={authMode === 'login'}
+						type="button"
+						onclick={() => switchAuthMode('login')}>Login</button
+					>
+				</div>
 
-			<form class="auth-form" onsubmit={(event) => (event.preventDefault(), submitAuth())}>
-				{#if authMode === 'login'}
-					<label>
-						<span>Email</span>
-						<input
-							autocomplete="email"
-							inputmode="email"
-							placeholder="email kamu"
-							type="email"
-							bind:value={authEmail}
-						/>
-					</label>
+				<form class="auth-form" onsubmit={(event) => (event.preventDefault(), submitAuth())}>
+					{#if authMode === 'login'}
+						<label>
+							<span>Email</span>
+							<input
+								autocomplete="email"
+								inputmode="email"
+								placeholder="email kamu"
+								type="email"
+								bind:value={authEmail}
+							/>
+						</label>
 
-					<label>
-						<span>Password</span>
-						<input
-							autocomplete="current-password"
-							placeholder="password kamu"
-							type="password"
-							bind:value={authPassword}
-						/>
-					</label>
-				{:else if registerStep === 'credentials'}
-					<label>
-						<span>Email</span>
-						<input
-							autocomplete="email"
-							inputmode="email"
-							placeholder="email kamu"
-							type="email"
-							bind:value={authEmail}
-						/>
-					</label>
+						<label>
+							<span>Password</span>
+							<input
+								autocomplete="current-password"
+								placeholder="password kamu"
+								type="password"
+								bind:value={authPassword}
+							/>
+						</label>
+					{:else if registerStep === 'credentials'}
+						<label>
+							<span>Email</span>
+							<input
+								autocomplete="email"
+								inputmode="email"
+								placeholder="email kamu"
+								type="email"
+								bind:value={authEmail}
+							/>
+						</label>
 
-					<label>
-						<span>Password</span>
-						<input
-							autocomplete="new-password"
-							placeholder="minimal 6 karakter"
-							type="password"
-							bind:value={authPassword}
-						/>
-					</label>
+						<label>
+							<span>Password</span>
+							<input
+								autocomplete="new-password"
+								placeholder="minimal 6 karakter"
+								type="password"
+								bind:value={authPassword}
+							/>
+						</label>
 
-					<label>
-						<span>Konfirmasi password</span>
-						<input
-							autocomplete="new-password"
-							placeholder="ulang password"
-							type="password"
-							bind:value={authConfirmPassword}
-						/>
-					</label>
-				{:else}
-					<p class="auth-note">
-						Akun sudah siap. Sekarang bikin username yang bakal kelihatan di room.
-					</p>
+						<label>
+							<span>Konfirmasi password</span>
+							<input
+								autocomplete="new-password"
+								placeholder="ulang password"
+								type="password"
+								bind:value={authConfirmPassword}
+							/>
+						</label>
+					{:else}
+						<p class="auth-note">
+							Akun sudah siap. Sekarang bikin username yang bakal kelihatan di room.
+						</p>
 
-					<label>
-						<span>Username</span>
-						<input
-							autocomplete="username"
-							maxlength="18"
-							placeholder="input username kamu"
-							bind:value={authName}
-						/>
-					</label>
-				{/if}
+						<label>
+							<span>Username</span>
+							<input
+								autocomplete="username"
+								maxlength="18"
+								placeholder="input username kamu"
+								bind:value={authName}
+							/>
+						</label>
+					{/if}
 
-				{#if authError}
-					<p class="form-error">{authError}</p>
-				{/if}
+					{#if authError}
+						<p class="form-error">{authError}</p>
+					{/if}
 
-				<button class="primary start-button" disabled={authLoading} type="submit">
-					{authLoading
-						? 'Memproses...'
-						: authMode === 'login'
-							? 'Masuk'
-							: registerStep === 'credentials'
-								? 'Register'
-								: 'Buat username'}
-				</button>
-			</form>
+					<button class="primary start-button" disabled={authLoading} type="submit">
+						{authLoading
+							? 'Memproses...'
+							: authMode === 'login'
+								? 'Masuk'
+								: registerStep === 'credentials'
+									? 'Register'
+									: 'Buat username'}
+					</button>
+				</form>
+			{/if}
 
 			{#if authLoading}
 				<div class="auth-loader" aria-live="polite">
@@ -863,6 +1024,9 @@
 				<button type="button" class="friend-trigger" onclick={openFriendPanel}>
 					<span aria-hidden="true"><i>♠</i><i>♦</i></span>
 					Add Friend
+					{#if friendBadge > 0}
+						<b>{friendBadge}</b>
+					{/if}
 				</button>
 				<div class="profile-chip">
 					<span>{profile?.avatar}</span>
@@ -917,7 +1081,14 @@
 					/>
 				</div>
 
-				<button type="button" class="primary start-button" onclick={createRoom}>Create room</button>
+				<button
+					type="button"
+					class="primary start-button"
+					disabled={roomLoading}
+					onclick={createRoom}
+				>
+					{roomLoading ? 'Connecting...' : 'Create room'}
+				</button>
 			</section>
 
 			<section class="room-action-panel">
@@ -935,15 +1106,24 @@
 						oninput={(event) => (joinCode = event.currentTarget.value.toUpperCase())}
 					/>
 				</label>
-				<button type="button" class="secondary start-button" onclick={joinRoomByCode}
-					>Join room</button
+				<button
+					type="button"
+					class="secondary start-button"
+					disabled={roomLoading}
+					onclick={joinRoomByCode}
 				>
+					{roomLoading ? 'Joining...' : 'Join room'}
+				</button>
+
+				{#if roomNotice}
+					<p class="form-error">{roomNotice}</p>
+				{/if}
 
 				{#if currentRoom}
 					<button type="button" class="room-card" onclick={openExistingRoom}>
 						<span>{currentRoom.code}</span>
 						<strong>{currentRoom.status}</strong>
-						<small>{currentRoom.players.length} players / target {currentRoom.targetScore}</small>
+						<small>{currentRoom.occupiedSeats} players / target {currentRoom.targetScore}</small>
 					</button>
 				{/if}
 			</section>
@@ -984,6 +1164,49 @@
 						</button>
 					</form>
 
+					<div class="request-tray">
+						<div class="request-tray-head">
+							<strong>Request masuk</strong>
+							<small
+								>{friendInboxLoading
+									? 'Syncing'
+									: `${friendIncoming.length} masuk / ${friendSent.length} terkirim`}</small
+							>
+						</div>
+
+						{#if friendIncoming.length > 0}
+							<div class="friend-results compact-results">
+								{#each friendIncoming as request (request.id)}
+									<article>
+										<span>{request.user.avatar}</span>
+										<div>
+											<strong>{request.user.username}</strong>
+											<small>{request.user.title}</small>
+										</div>
+										<button
+											type="button"
+											class="primary tiny-action"
+											disabled={friendRequestingId === request.id}
+											onclick={() => respondFriendRequest(request.id, 'accept')}
+										>
+											Accept
+										</button>
+										<button
+											type="button"
+											class="secondary tiny-action"
+											disabled={friendRequestingId === request.id}
+											onclick={() => respondFriendRequest(request.id, 'decline')}
+										>
+											Decline
+										</button>
+									</article>
+								{/each}
+							</div>
+						{:else}
+							<p class="request-empty">Belum ada request masuk.</p>
+						{/if}
+					</div>
+
 					{#if friendLoading}
 						<div class="friend-skeleton" aria-live="polite">
 							{#each skeletonRows as row (row)}
@@ -1018,7 +1241,9 @@
 												? 'Sent'
 												: friend.relationship === 'incoming'
 													? 'Incoming'
-													: 'Add'}
+													: friend.relationship === 'friend'
+														? 'Friend'
+														: 'Add'}
 									</button>
 								</article>
 							{/each}
@@ -1043,6 +1268,11 @@
 	</main>
 {:else if screenMode === 'room' && currentRoom}
 	<main class="room-shell">
+		<div class="room-ambient" aria-hidden="true">
+			<span></span>
+			<span></span>
+			<span></span>
+		</div>
 		<header class="app-header">
 			<div class="brand-lockup">
 				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
@@ -1063,13 +1293,30 @@
 				<div>
 					<p class="eyebrow">Kode Room</p>
 					<strong>{currentRoom.code}</strong>
+					<small>{isRoomMaster ? 'Master room aktif' : `Master: ${currentRoom.masterName}`}</small>
 				</div>
 				<div class="room-stats">
-					<span>{roomPlayers.length}/{currentRoom.playerCount} pemain</span>
+					<span>{currentRoom.occupiedSeats}/{currentRoom.playerCount} pemain</span>
 					<span>{visibleRoundsPlayed} ronde</span>
 					<span>{currentRoom.totalMoves} move</span>
 					<span>target {currentRoom.targetScore}</span>
 				</div>
+				<div class="lobby-motion" aria-hidden="true">
+					<span></span>
+					<span></span>
+					<span></span>
+				</div>
+			</section>
+
+			<section class="lobby-status">
+				<div>
+					<p class="eyebrow">Live Lobby</p>
+					<h2>{roomLoading ? 'Syncing room...' : 'Menunggu pemain'}</h2>
+				</div>
+				<p>
+					Share kode <strong>{currentRoom.code}</strong>. Seat akan update otomatis saat pemain
+					join.
+				</p>
 			</section>
 
 			<section class="room-action-panel">
@@ -1119,8 +1366,21 @@
 					/>
 				</div>
 
-				<button type="button" class="primary start-button" onclick={startMatch}>
-					{currentRoom.status === 'Playing' ? 'Open match' : 'Start match'}
+				{#if roomNotice}
+					<p class="form-error">{roomNotice}</p>
+				{/if}
+
+				<button
+					type="button"
+					class="primary start-button"
+					disabled={roomLoading}
+					onclick={startMatch}
+				>
+					{roomLoading
+						? 'Syncing...'
+						: currentRoom.status === 'Playing'
+							? 'Open match'
+							: 'Start match'}
 				</button>
 			</section>
 
@@ -1131,7 +1391,7 @@
 				</div>
 				<div class="player-list">
 					{#each roomPlayers as playerItem, index (`${playerItem.name}-${index}`)}
-						<article>
+						<article class:waiting-seat={playerItem.status === 'Waiting'}>
 							<span>{playerItem.avatar}</span>
 							<div>
 								<strong>{playerItem.name}</strong>
@@ -1335,7 +1595,8 @@
 								<article>
 									<span>Pemain</span>
 									<strong
-										>{roomPlayers.length}/{currentRoom?.playerCount ?? game.players.length}</strong
+										>{currentRoom?.occupiedSeats ?? roomPlayers.length}/{currentRoom?.playerCount ??
+											game.players.length}</strong
 									>
 								</article>
 								<article>
@@ -1389,6 +1650,11 @@
 	.table-shell {
 		min-height: 100vh;
 		padding: 18px;
+	}
+
+	.room-shell {
+		position: relative;
+		overflow: hidden;
 	}
 
 	.auth-shell {
@@ -1509,6 +1775,73 @@
 		opacity: 0.72;
 	}
 
+	.auth-choice {
+		display: grid;
+		gap: 16px;
+		animation: panel-pop 180ms ease-out;
+	}
+
+	.auth-choice p {
+		color: rgba(248, 242, 228, 0.76);
+		font-size: 0.96rem;
+		font-weight: 720;
+		line-height: 1.45;
+	}
+
+	.choice-deck {
+		position: relative;
+		display: flex;
+		height: 86px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.choice-deck span {
+		display: grid;
+		width: 56px;
+		aspect-ratio: 0.72;
+		margin-left: -12px;
+		place-items: center;
+		border: 1px solid rgba(248, 242, 228, 0.52);
+		border-radius: 8px;
+		background:
+			linear-gradient(145deg, rgba(255, 255, 255, 0.94), rgba(226, 219, 200, 0.82)), #f8f2e4;
+		color: #171611;
+		font-size: 1.05rem;
+		font-weight: 950;
+		box-shadow: 0 18px 28px rgba(0, 0, 0, 0.2);
+		animation: auth-card-fan 2.8s ease-in-out infinite alternate;
+	}
+
+	.choice-deck span:nth-child(1) {
+		transform: rotate(-10deg);
+	}
+
+	.choice-deck span:nth-child(2) {
+		color: #c42433;
+		animation-delay: -0.8s;
+	}
+
+	.choice-deck span:nth-child(3) {
+		color: #c42433;
+		transform: rotate(10deg);
+		animation-delay: -1.4s;
+	}
+
+	.auth-choice-actions {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 10px;
+	}
+
+	.auth-choice-actions button {
+		min-height: 54px;
+	}
+
+	.auth-form {
+		animation: form-slide-in 180ms ease-out;
+	}
+
 	.app-header,
 	.topbar {
 		display: flex;
@@ -1599,6 +1932,19 @@
 		--suit-y: 5px;
 		color: #c42433;
 		animation-delay: -0.6s;
+	}
+
+	.friend-trigger b {
+		display: grid;
+		min-width: 22px;
+		height: 22px;
+		place-items: center;
+		border-radius: 999px;
+		background: #ff6961;
+		color: #171611;
+		font-size: 0.74rem;
+		font-weight: 950;
+		box-shadow: 0 0 0 3px rgba(255, 105, 97, 0.12);
 	}
 
 	.profile-chip span,
@@ -1701,11 +2047,53 @@
 		grid-template-columns: minmax(0, 1fr) minmax(280px, 0.82fr);
 	}
 
+	.room-ambient {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+	}
+
+	.room-ambient span {
+		position: absolute;
+		display: block;
+		width: 72px;
+		aspect-ratio: 0.72;
+		border: 1px solid rgba(248, 242, 228, 0.24);
+		border-radius: 9px;
+		background:
+			linear-gradient(145deg, rgba(248, 242, 228, 0.18), rgba(248, 242, 228, 0.04)),
+			rgba(248, 242, 228, 0.06);
+		filter: blur(0.2px);
+		opacity: 0.4;
+		animation: lobby-drift 8s ease-in-out infinite alternate;
+	}
+
+	.room-ambient span:nth-child(1) {
+		left: 8vw;
+		top: 18vh;
+		transform: rotate(-12deg);
+	}
+
+	.room-ambient span:nth-child(2) {
+		right: 10vw;
+		top: 24vh;
+		animation-delay: -2.2s;
+	}
+
+	.room-ambient span:nth-child(3) {
+		right: 24vw;
+		bottom: 14vh;
+		transform: rotate(14deg);
+		animation-delay: -4.6s;
+	}
+
 	.room-hero {
 		display: grid;
+		position: relative;
 		grid-column: 1 / -1;
-		grid-template-columns: minmax(0, 0.7fr) minmax(280px, 1.3fr);
+		grid-template-columns: minmax(0, 0.7fr) minmax(280px, 1.3fr) 150px;
 		gap: 14px;
+		overflow: hidden;
 		border: 1px solid rgba(248, 242, 228, 0.14);
 		border-radius: 12px;
 		padding: 16px;
@@ -1717,10 +2105,69 @@
 		line-height: 1;
 	}
 
+	.room-hero small {
+		display: block;
+		margin-top: 7px;
+		color: rgba(248, 242, 228, 0.72);
+		font-size: 0.82rem;
+		font-weight: 760;
+	}
+
+	.lobby-motion {
+		display: flex;
+		min-height: 82px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.lobby-motion span {
+		width: 46px;
+		aspect-ratio: 0.72;
+		margin-left: -15px;
+		border: 1px solid rgba(248, 242, 228, 0.42);
+		border-radius: 7px;
+		background:
+			linear-gradient(145deg, rgba(248, 242, 228, 0.88), rgba(210, 202, 181, 0.72)), #f8f2e4;
+		box-shadow: 0 14px 24px rgba(0, 0, 0, 0.18);
+		animation: lobby-card-pulse 1.8s ease-in-out infinite alternate;
+	}
+
+	.lobby-motion span:nth-child(2) {
+		animation-delay: -0.45s;
+	}
+
+	.lobby-motion span:nth-child(3) {
+		animation-delay: -0.9s;
+	}
+
 	.room-stats {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
 		gap: 8px;
+	}
+
+	.lobby-status {
+		display: grid;
+		grid-column: 1 / -1;
+		grid-template-columns: minmax(0, 0.38fr) minmax(0, 0.62fr);
+		gap: 12px;
+		align-items: center;
+		border: 1px solid rgba(229, 201, 118, 0.16);
+		border-radius: 12px;
+		padding: 14px 16px;
+		background: rgba(14, 13, 9, 0.42);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+	}
+
+	.lobby-status p:last-child {
+		color: rgba(248, 242, 228, 0.76);
+		font-size: 0.92rem;
+		font-weight: 760;
+		line-height: 1.4;
+	}
+
+	.lobby-status strong {
+		color: #e5c976;
 	}
 
 	.room-stats span,
@@ -1829,6 +2276,29 @@
 		gap: 8px;
 	}
 
+	.request-tray {
+		display: grid;
+		gap: 9px;
+		border: 1px solid rgba(229, 201, 118, 0.14);
+		border-radius: 10px;
+		padding: 10px;
+		background: rgba(248, 242, 228, 0.04);
+	}
+
+	.request-tray-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+	}
+
+	.request-tray-head small,
+	.request-empty {
+		color: rgba(248, 242, 228, 0.66);
+		font-size: 0.78rem;
+		font-weight: 760;
+	}
+
 	.friend-results article,
 	.friend-skeleton article {
 		display: grid;
@@ -1840,6 +2310,10 @@
 		border-radius: 9px;
 		padding: 10px;
 		background: rgba(14, 13, 9, 0.46);
+	}
+
+	.compact-results article {
+		grid-template-columns: 36px minmax(0, 1fr) auto auto;
 	}
 
 	.friend-results div,
@@ -1960,6 +2434,17 @@
 		border-radius: 8px;
 		padding: 10px;
 		background: rgba(14, 13, 9, 0.46);
+	}
+
+	.player-list article.waiting-seat {
+		border-style: dashed;
+		background:
+			linear-gradient(90deg, transparent, rgba(229, 201, 118, 0.08), transparent),
+			rgba(14, 13, 9, 0.32);
+		background-size:
+			220% 100%,
+			auto;
+		animation: waiting-seat-sheen 2.3s linear infinite;
 	}
 
 	.player-list div,
@@ -2658,12 +3143,45 @@
 		}
 	}
 
+	@keyframes auth-card-fan {
+		to {
+			transform: translateY(-7px) rotate(4deg);
+		}
+	}
+
+	@keyframes form-slide-in {
+		from {
+			opacity: 0;
+			transform: translateY(10px);
+		}
+	}
+
 	@keyframes suit-rise {
 		0% {
 			transform: translate(var(--suit-x), var(--suit-y)) rotate(-10deg);
 		}
 		100% {
 			transform: translate(calc(var(--suit-x) + 4px), calc(var(--suit-y) - 3px)) rotate(8deg);
+		}
+	}
+
+	@keyframes lobby-drift {
+		to {
+			transform: translate3d(14px, -18px, 0) rotate(8deg);
+		}
+	}
+
+	@keyframes lobby-card-pulse {
+		to {
+			transform: translateY(-8px) rotate(4deg);
+		}
+	}
+
+	@keyframes waiting-seat-sheen {
+		to {
+			background-position:
+				-220% 0,
+				0 0;
 		}
 	}
 
@@ -2807,7 +3325,8 @@
 
 		.home-grid,
 		.room-dashboard,
-		.room-hero {
+		.room-hero,
+		.lobby-status {
 			grid-template-columns: 1fr;
 		}
 
@@ -2830,6 +3349,14 @@
 			max-height: min(78vh, 620px);
 			overflow-y: auto;
 			transform-origin: bottom center;
+		}
+
+		.compact-results article {
+			grid-template-columns: 36px minmax(0, 1fr);
+		}
+
+		.compact-results .tiny-action {
+			width: 100%;
 		}
 
 		.table-actions {

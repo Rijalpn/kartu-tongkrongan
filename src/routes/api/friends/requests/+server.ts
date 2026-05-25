@@ -25,6 +25,61 @@ type ExistingRequestRow = {
 
 type RequestBody = {
 	username?: unknown;
+	requestId?: unknown;
+	action?: unknown;
+};
+
+type FriendRequestRow = {
+	id: string;
+	direction: 'incoming' | 'sent';
+	user_id: string;
+	email: string;
+	username: string;
+	title: string;
+	games_played: number;
+};
+
+export const GET: RequestHandler = async (event) => {
+	const db = getDb(event);
+	const user = await getUserFromSession(db, event.cookies.get(sessionCookieName));
+
+	if (!user) {
+		return json({ error: 'Login dulu.' }, { status: 401 });
+	}
+
+	const rows = await db
+		.prepare(
+			`SELECT
+				friend_requests.id,
+				CASE
+					WHEN friend_requests.addressee_id = ?1 THEN 'incoming'
+					ELSE 'sent'
+				END AS direction,
+				users.id AS user_id,
+				users.email,
+				users.username,
+				users.title,
+				users.games_played
+			FROM friend_requests
+			JOIN users ON users.id = CASE
+				WHEN friend_requests.addressee_id = ?1 THEN friend_requests.requester_id
+				ELSE friend_requests.addressee_id
+			END
+			WHERE (friend_requests.requester_id = ?1 OR friend_requests.addressee_id = ?1)
+				AND friend_requests.status = 'pending'
+			ORDER BY friend_requests.created_at DESC
+			LIMIT 30`
+		)
+		.bind(user.id)
+		.all<FriendRequestRow>();
+
+	const requests = rows.results ?? [];
+	const incoming = requests
+		.filter((request) => request.direction === 'incoming')
+		.map(toFriendRequestItem);
+	const sent = requests.filter((request) => request.direction === 'sent').map(toFriendRequestItem);
+
+	return json({ incoming, sent });
 };
 
 export const POST: RequestHandler = async (event) => {
@@ -73,7 +128,12 @@ export const POST: RequestHandler = async (event) => {
 		return json({
 			user: {
 				...toPublicUser(target),
-				relationship: existingRequest.requester_id === user.id ? 'sent' : 'incoming'
+				relationship:
+					existingRequest.status === 'accepted'
+						? 'friend'
+						: existingRequest.requester_id === user.id
+							? 'sent'
+							: 'incoming'
 			}
 		});
 	}
@@ -92,3 +152,59 @@ export const POST: RequestHandler = async (event) => {
 		}
 	});
 };
+
+export const PATCH: RequestHandler = async (event) => {
+	const db = getDb(event);
+	const user = await getUserFromSession(db, event.cookies.get(sessionCookieName));
+
+	if (!user) {
+		return json({ error: 'Login dulu.' }, { status: 401 });
+	}
+
+	const body = (await event.request.json().catch(() => ({}))) as RequestBody;
+	const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+	const action = body.action === 'accept' || body.action === 'decline' ? body.action : '';
+
+	if (!requestId || !action) {
+		return json({ error: 'Request belum valid.' }, { status: 400 });
+	}
+
+	const existingRequest = await db
+		.prepare(
+			`SELECT id, status, requester_id
+			FROM friend_requests
+			WHERE id = ?1 AND addressee_id = ?2 AND status = 'pending'`
+		)
+		.bind(requestId, user.id)
+		.first<ExistingRequestRow>();
+
+	if (!existingRequest) {
+		return json({ error: 'Request sudah tidak tersedia.' }, { status: 404 });
+	}
+
+	if (action === 'accept') {
+		await db
+			.prepare(
+				'UPDATE friend_requests SET status = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2'
+			)
+			.bind('accepted', requestId)
+			.run();
+	} else {
+		await db.prepare('DELETE FROM friend_requests WHERE id = ?1').bind(requestId).run();
+	}
+
+	return json({ ok: true });
+};
+
+function toFriendRequestItem(row: FriendRequestRow) {
+	return {
+		id: row.id,
+		user: toPublicUser({
+			id: row.user_id,
+			email: row.email,
+			username: row.username,
+			title: row.title,
+			games_played: row.games_played
+		})
+	};
+}
