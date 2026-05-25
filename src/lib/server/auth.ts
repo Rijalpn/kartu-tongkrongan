@@ -3,7 +3,7 @@ import type { Cookies, RequestEvent } from '@sveltejs/kit';
 export const sessionCookieName = 'cd_session';
 
 const sessionMaxAgeSeconds = 60 * 60 * 24 * 30;
-const passwordIterations = 210_000;
+const passwordIterations = 100_000;
 
 export type PublicUser = {
 	id: string;
