@@ -1,4 +1,4 @@
-# Kartu Tongkrongan
+# Clash Deck
 
 Web card game prototype based on custom tongkrongan Capsa Banting rules.
 
@@ -7,7 +7,7 @@ Web card game prototype based on custom tongkrongan Capsa Banting rules.
 - SvelteKit + TypeScript
 - Cloudflare adapter for Workers
 - Vitest for game-rule tests
-- Lightweight HTML/CSS/SVG-style card visuals
+- Lightweight HTML/CSS card visuals with a Clash Deck web asset
 
 ## Key Docs
 

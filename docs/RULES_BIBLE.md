@@ -1,4 +1,4 @@
-# Kartu Tongkrongan Rules Bible
+# Clash Deck Rules Bible
 
 Version: 0.2
 

@@ -18,7 +18,7 @@
 
 	type ScreenMode = 'auth' | 'home' | 'room' | 'table';
 	type AuthMode = 'register' | 'login';
-	type DrawerMode = 'standings' | 'log' | null;
+	type DrawerMode = 'standings' | 'log' | 'room' | null;
 	type RoomStatus = 'Lobby' | 'Playing';
 
 	type UserProfile = {
@@ -47,11 +47,26 @@
 		players: RoomPlayer[];
 	};
 
+	type Friend = {
+		username: string;
+		avatar: string;
+		title: string;
+		online: boolean;
+	};
+
+	type FriendRequest = {
+		username: string;
+		avatar: string;
+		title: string;
+		status: 'incoming' | 'sent';
+	};
+
 	const playerCountOptions = [3, 4] as const;
 	const initialPlayerCount = 4;
 	const initialTarget = 100;
 	const hiddenCardCountAt = 5;
-	const avatarOptions = ['KT', 'RK', 'DM', 'BM'] as const;
+	const avatarOptions = ['Ace', 'King', 'Queen', 'Jack'] as const;
+	const fallbackAvatar = avatarOptions[0];
 	const dealTargets = [
 		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
 		{ x: '34vw', y: '-18vh', rotate: '11deg' },
@@ -63,7 +78,7 @@
 	let authMode = $state<AuthMode>('register');
 	let authName = $state('');
 	let authError = $state('');
-	let selectedAvatar = $state<(typeof avatarOptions)[number]>('KT');
+	let selectedAvatar = $state<(typeof avatarOptions)[number]>(fallbackAvatar);
 	let profile = $state<UserProfile | null>(null);
 
 	let target = $state(initialTarget);
@@ -77,6 +92,15 @@
 	let selectedCodes = $state<string[]>([]);
 	let isDealing = $state(false);
 	let drawerMode = $state<DrawerMode>(null);
+	let friendSearch = $state('');
+	let friendNotice = $state('');
+	let friends = $state<Friend[]>([
+		{ username: 'Bima', avatar: 'King', title: 'Unranked', online: true }
+	]);
+	let friendRequests = $state<FriendRequest[]>([
+		{ username: 'Dimas', avatar: 'Queen', title: 'Unranked', status: 'incoming' },
+		{ username: 'Raka', avatar: 'Jack', title: 'Request sent', status: 'sent' }
+	]);
 
 	let activePlayer = $derived(getActivePlayer(game));
 	let selectedCards = $derived(
@@ -114,7 +138,7 @@
 			? game.players.map(
 					(playerItem, index): RoomPlayer => ({
 						name: playerItem.name,
-						avatar: avatarOptions[index] ?? 'KT',
+						avatar: avatarOptions[index] ?? fallbackAvatar,
 						title: playerItem.title,
 						status: playerItem.id === game.activePlayerId && !game.roundOver ? 'Ready' : 'Waiting',
 						score: playerItem.score
@@ -126,6 +150,9 @@
 		currentRoom
 			? Math.max(currentRoom.roundsPlayed, game.roundOver ? game.roundNumber : game.roundNumber - 1)
 			: 0
+	);
+	let drawerTitle = $derived(
+		drawerMode === 'standings' ? 'Standings' : drawerMode === 'room' ? 'Room info' : 'Log'
 	);
 
 	function submitAuth() {
@@ -210,7 +237,7 @@
 		const players: RoomPlayer[] = [
 			{
 				name: primaryName,
-				avatar: profile?.avatar ?? 'KT',
+				avatar: profile?.avatar ?? fallbackAvatar,
 				title: profile?.title ?? 'Unranked',
 				status: options.joinedName ? 'Ready' : 'Master',
 				score: 0
@@ -220,7 +247,7 @@
 		for (let index = players.length; index < options.playerCount; index += 1) {
 			players.push({
 				name: `Seat ${index + 1}`,
-				avatar: avatarOptions[index] ?? 'KT',
+				avatar: avatarOptions[index] ?? fallbackAvatar,
 				title: 'Waiting',
 				status: 'Waiting',
 				score: 0
@@ -284,6 +311,73 @@
 		}
 	}
 
+	function sendFriendRequest() {
+		const username = friendSearch.trim().replace(/\s+/g, ' ');
+
+		if (username.length < 3) {
+			friendNotice = 'Username minimal 3 karakter.';
+			return;
+		}
+
+		if (profile && username.toLowerCase() === profile.username.toLowerCase()) {
+			friendNotice = 'Username itu akun kamu sendiri.';
+			return;
+		}
+
+		const isAlreadyFriend = friends.some(
+			(friend) => friend.username.toLowerCase() === username.toLowerCase()
+		);
+		const isRequested = friendRequests.some(
+			(request) => request.username.toLowerCase() === username.toLowerCase()
+		);
+
+		if (isAlreadyFriend || isRequested) {
+			friendNotice = `${username} sudah ada di list.`;
+			return;
+		}
+
+		friendRequests = [
+			...friendRequests,
+			{
+				username,
+				avatar: avatarOptions[friendRequests.length % avatarOptions.length],
+				title: 'Request sent',
+				status: 'sent'
+			}
+		];
+		friendSearch = '';
+		friendNotice = `Request ke ${username} terkirim.`;
+	}
+
+	function acceptFriendRequest(username: string) {
+		const request = friendRequests.find((item) => item.username === username);
+
+		if (!request) {
+			return;
+		}
+
+		friends = [
+			...friends,
+			{
+				username: request.username,
+				avatar: request.avatar,
+				title: request.title === 'Request sent' ? 'Unranked' : request.title,
+				online: true
+			}
+		];
+		friendRequests = friendRequests.filter((item) => item.username !== username);
+		friendNotice = `${request.username} masuk friend list.`;
+	}
+
+	function declineFriendRequest(username: string) {
+		friendRequests = friendRequests.filter((item) => item.username !== username);
+		friendNotice = `Request ${username} dihapus.`;
+	}
+
+	function friendRequestKey(request: FriendRequest): string {
+		return `${request.status}-${request.username}`;
+	}
+
 	function leaveRoom() {
 		currentRoom = null;
 		selectedCodes = [];
@@ -300,16 +394,6 @@
 		resetLocalGame(currentRoom.playerCount, currentRoom.targetScore);
 		currentRoom = { ...currentRoom, status: 'Playing' };
 		screenMode = 'table';
-	}
-
-	function backToRoom() {
-		if (isDealing) {
-			return;
-		}
-
-		screenMode = 'room';
-		drawerMode = null;
-		selectedCodes = [];
 	}
 
 	function resetLocalGame(nextPlayerCount = playerCount, nextTarget = target) {
@@ -448,17 +532,17 @@
 </script>
 
 <svelte:head>
-	<title>Kartu Tongkrongan</title>
-	<meta name="description" content="Kartu Tongkrongan web room prototype." />
+	<title>Clash Deck</title>
+	<meta name="description" content="Clash Deck web room prototype." />
 </svelte:head>
 
 {#if screenMode === 'auth'}
 	<main class="auth-shell">
 		<section class="auth-panel" aria-label="Login register">
 			<div class="brand-lockup setup-brand">
-				<span class="mark">KT</span>
+				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
 				<div>
-					<p class="eyebrow">Kartu Tongkrongan</p>
+					<p class="eyebrow">Clash Deck</p>
 					<h1>{authMode === 'register' ? 'Daftar akun' : 'Login'}</h1>
 				</div>
 			</div>
@@ -482,7 +566,7 @@
 					<input
 						autocomplete="username"
 						maxlength="18"
-						placeholder="nama tongkrongan"
+						placeholder="input username kamu"
 						bind:value={authName}
 					/>
 				</label>
@@ -513,10 +597,10 @@
 	<main class="home-shell">
 		<header class="app-header">
 			<div class="brand-lockup">
-				<span class="mark">KT</span>
+				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
 				<div>
 					<p class="eyebrow">Main Menu</p>
-					<h1>Kartu Tongkrongan</h1>
+					<h1>Clash Deck</h1>
 				</div>
 			</div>
 			<div class="profile-chip">
@@ -584,7 +668,7 @@
 					<input
 						class="code-input"
 						maxlength="6"
-						placeholder="KT123"
+						placeholder="CD123"
 						value={joinCode}
 						oninput={(event) => (joinCode = event.currentTarget.value.toUpperCase())}
 					/>
@@ -601,13 +685,88 @@
 					</button>
 				{/if}
 			</section>
+
+			<section class="room-action-panel friends-panel">
+				<div class="friends-head">
+					<div>
+						<p class="eyebrow">Friends</p>
+						<h2>Add Friend</h2>
+					</div>
+					<span>{friends.length} teman</span>
+				</div>
+
+				<form
+					class="friend-search"
+					onsubmit={(event) => (event.preventDefault(), sendFriendRequest())}
+				>
+					<label>
+						<span>Cari username</span>
+						<input
+							autocomplete="off"
+							maxlength="18"
+							placeholder="input username teman"
+							bind:value={friendSearch}
+						/>
+					</label>
+					<button type="submit" class="primary">Add friend</button>
+				</form>
+
+				{#if friendNotice}
+					<p class="friend-notice">{friendNotice}</p>
+				{/if}
+
+				<div class="friend-columns">
+					<section aria-label="Friend list">
+						<p class="control-label">Friend list</p>
+						<div class="friend-list">
+							{#each friends as friend (friend.username)}
+								<article>
+									<span>{friend.avatar}</span>
+									<div>
+										<strong>{friend.username}</strong>
+										<small>{friend.online ? 'Online' : 'Offline'} / {friend.title}</small>
+									</div>
+								</article>
+							{/each}
+						</div>
+					</section>
+
+					<section aria-label="Friend requests">
+						<p class="control-label">Request</p>
+						<div class="friend-list">
+							{#each friendRequests as request (friendRequestKey(request))}
+								<article>
+									<span>{request.avatar}</span>
+									<div>
+										<strong>{request.username}</strong>
+										<small>{request.status === 'incoming' ? 'Minta add' : 'Menunggu approve'}</small
+										>
+									</div>
+									{#if request.status === 'incoming'}
+										<button
+											type="button"
+											class="tiny-action"
+											onclick={() => acceptFriendRequest(request.username)}>Accept</button
+										>
+										<button
+											type="button"
+											class="tiny-action secondary"
+											onclick={() => declineFriendRequest(request.username)}>Decline</button
+										>
+									{/if}
+								</article>
+							{/each}
+						</div>
+					</section>
+				</div>
+			</section>
 		</section>
 	</main>
 {:else if screenMode === 'room' && currentRoom}
 	<main class="room-shell">
 		<header class="app-header">
 			<div class="brand-lockup">
-				<span class="mark">KT</span>
+				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
 				<div>
 					<p class="eyebrow">{isRoomMaster ? 'Master Room' : 'Room'}</p>
 					<h1>{currentRoom.code}</h1>
@@ -709,17 +868,23 @@
 {:else}
 	<main class:dealing={isDealing} class="table-shell">
 		<header class="topbar table-topbar">
-			<div>
-				<p class="eyebrow">{currentRoom?.code ?? 'Room'}</p>
-				<h1>Kartu Tongkrongan</h1>
+			<div class="brand-lockup table-brand">
+				<img class="brand-logo" src="/clash-deck-logo-ui.jpg" alt="Clash Deck" />
+				<div>
+					<p class="eyebrow">{currentRoom?.code ?? 'Room'}</p>
+					<h1>Clash Deck</h1>
+				</div>
 			</div>
 			<div class="table-actions" aria-label="Match panels">
 				<button type="button" class="icon-button" onclick={() => openDrawer('standings')}
 					>Rank</button
 				>
 				<button type="button" class="icon-button" onclick={() => openDrawer('log')}>Log</button>
-				<button disabled={isDealing} type="button" class="icon-button" onclick={backToRoom}
-					>Room</button
+				<button
+					disabled={isDealing}
+					type="button"
+					class="icon-button"
+					onclick={() => openDrawer('room')}>Room</button
 				>
 				<div class="round-pill">Round {game.roundNumber}</div>
 			</div>
@@ -857,14 +1022,9 @@
 					aria-label="Close panel"
 					onclick={() => (drawerMode = null)}
 				></button>
-				<div
-					class="match-drawer"
-					aria-label={drawerMode === 'standings' ? 'Standings' : 'Log'}
-					aria-modal="true"
-					role="dialog"
-				>
+				<div class="match-drawer" aria-label={drawerTitle} aria-modal="true" role="dialog">
 					<header>
-						<h2>{drawerMode === 'standings' ? 'Standings' : 'Log'}</h2>
+						<h2>{drawerTitle}</h2>
 						<button type="button" class="icon-button" onclick={() => (drawerMode = null)}
 							>Close</button
 						>
@@ -882,6 +1042,48 @@
 									<b>{player.score}</b>
 								</article>
 							{/each}
+						</div>
+					{:else if drawerMode === 'room'}
+						<div class="room-info-panel">
+							<section class="room-code-card">
+								<span>Kode Room</span>
+								<strong>{currentRoom?.code ?? 'LOCAL'}</strong>
+								<small>{currentRoom?.status ?? 'Local test'}</small>
+							</section>
+
+							<div class="drawer-stats">
+								<article>
+									<span>Pemain</span>
+									<strong
+										>{roomPlayers.length}/{currentRoom?.playerCount ?? game.players.length}</strong
+									>
+								</article>
+								<article>
+									<span>Ronde</span>
+									<strong>{visibleRoundsPlayed}</strong>
+								</article>
+								<article>
+									<span>Move</span>
+									<strong>{currentRoom?.totalMoves ?? game.log.length}</strong>
+								</article>
+								<article>
+									<span>Target</span>
+									<strong>{currentRoom?.targetScore ?? target}</strong>
+								</article>
+							</div>
+
+							<div class="player-list compact-list">
+								{#each roomPlayers as playerItem, index (`drawer-${playerItem.name}-${index}`)}
+									<article>
+										<span>{playerItem.avatar}</span>
+										<div>
+											<strong>{playerItem.name}</strong>
+											<small>{playerItem.status} / {playerItem.title}</small>
+										</div>
+										<b>{playerItem.score}</b>
+									</article>
+								{/each}
+							</div>
 						</div>
 					{:else}
 						<div class="log-panel">
@@ -954,6 +1156,22 @@
 		min-width: 0;
 	}
 
+	.brand-logo {
+		width: 50px;
+		aspect-ratio: 1;
+		flex: 0 0 auto;
+		border: 1px solid rgba(229, 201, 118, 0.28);
+		border-radius: 12px;
+		object-fit: cover;
+		box-shadow:
+			0 10px 20px rgba(0, 0, 0, 0.24),
+			0 0 0 3px rgba(229, 201, 118, 0.08);
+	}
+
+	.table-brand .brand-logo {
+		width: 44px;
+	}
+
 	.profile-chip {
 		border: 1px solid rgba(248, 242, 228, 0.14);
 		border-radius: 999px;
@@ -962,8 +1180,8 @@
 	}
 
 	.profile-chip span,
-	.mark,
-	.player-list span {
+	.player-list span,
+	.friend-list span {
 		display: grid;
 		width: 44px;
 		aspect-ratio: 1;
@@ -975,9 +1193,11 @@
 	}
 
 	.profile-chip span,
-	.player-list span {
+	.player-list span,
+	.friend-list span {
 		width: 36px;
 		border-radius: 999px;
+		font-size: 0.72rem;
 	}
 
 	.eyebrow {
@@ -1041,6 +1261,14 @@
 		grid-template-columns: repeat(4, minmax(0, 1fr));
 	}
 
+	.avatar-grid button {
+		min-width: 0;
+		padding-inline: 6px;
+		font-size: 0.84rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
 	.auth-form,
 	.setup-block,
 	.room-action-panel {
@@ -1058,6 +1286,10 @@
 
 	.home-grid {
 		grid-template-columns: minmax(0, 1fr) minmax(280px, 0.9fr);
+	}
+
+	.friends-panel {
+		grid-column: 1 / -1;
 	}
 
 	.room-dashboard {
@@ -1122,15 +1354,51 @@
 		font-weight: 950;
 	}
 
+	.friends-head,
+	.friend-search {
+		display: grid;
+		gap: 12px;
+	}
+
+	.friends-head {
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+	}
+
+	.friends-head > span,
+	.friend-notice {
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 999px;
+		padding: 8px 10px;
+		background: rgba(248, 242, 228, 0.08);
+		color: rgba(248, 242, 228, 0.78);
+		font-size: 0.78rem;
+		font-weight: 850;
+	}
+
+	.friend-search {
+		grid-template-columns: minmax(0, 1fr) minmax(124px, auto);
+		align-items: end;
+	}
+
+	.friend-columns {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 12px;
+	}
+
 	.player-list,
 	.standings,
-	.log-panel {
+	.log-panel,
+	.friend-list,
+	.room-info-panel {
 		display: grid;
 		gap: 8px;
 	}
 
 	.player-list article,
-	.standings article {
+	.standings article,
+	.friend-list article {
 		display: grid;
 		grid-template-columns: 36px 1fr auto;
 		align-items: center;
@@ -1141,15 +1409,22 @@
 		background: rgba(14, 13, 9, 0.46);
 	}
 
+	.friend-list article {
+		grid-template-columns: 36px minmax(0, 1fr) repeat(2, auto);
+	}
+
 	.player-list div,
-	.standings div {
+	.standings div,
+	.friend-list div {
 		min-width: 0;
 	}
 
 	.player-list strong,
 	.player-list small,
 	.standings strong,
-	.standings small {
+	.standings small,
+	.friend-list strong,
+	.friend-list small {
 		display: block;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1158,11 +1433,59 @@
 
 	.player-list small,
 	.standings small,
+	.friend-list small,
 	.combo-readout span,
 	.seat small,
 	.seat span {
 		color: rgba(248, 242, 228, 0.7);
 		font-size: 0.78rem;
+	}
+
+	.tiny-action {
+		min-height: 34px;
+		padding-inline: 10px;
+		font-size: 0.78rem;
+	}
+
+	.room-code-card {
+		display: grid;
+		gap: 4px;
+		border: 1px solid rgba(229, 201, 118, 0.22);
+		border-radius: 10px;
+		padding: 12px;
+		background: linear-gradient(135deg, rgba(32, 90, 59, 0.58), rgba(36, 26, 31, 0.42));
+	}
+
+	.room-code-card span,
+	.drawer-stats span {
+		color: rgba(248, 242, 228, 0.7);
+		font-size: 0.76rem;
+		font-weight: 850;
+	}
+
+	.room-code-card strong {
+		color: #f5df9f;
+		font-size: 2rem;
+		line-height: 1;
+	}
+
+	.drawer-stats {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.drawer-stats article {
+		display: grid;
+		gap: 3px;
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 8px;
+		padding: 10px;
+		background: rgba(14, 13, 9, 0.38);
+	}
+
+	.drawer-stats strong {
+		font-size: 1rem;
 	}
 
 	.table-actions {
@@ -1755,6 +2078,15 @@
 			border-radius: 8px;
 		}
 
+		.brand-logo {
+			width: 44px;
+			border-radius: 10px;
+		}
+
+		.table-brand .brand-logo {
+			width: 40px;
+		}
+
 		h1 {
 			font-size: 1.68rem;
 		}
@@ -1767,6 +2099,20 @@
 
 		.room-stats {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.friend-search,
+		.friend-columns {
+			grid-template-columns: 1fr;
+		}
+
+		.friend-list article {
+			grid-template-columns: 36px minmax(0, 1fr);
+		}
+
+		.friend-list .tiny-action {
+			grid-column: span 1;
+			width: 100%;
 		}
 
 		.table-actions {
@@ -1832,7 +2178,7 @@
 		}
 
 		.hand-panel {
-			--hand-card-w: clamp(44px, 12.8vw, 52px);
+			--hand-card-w: clamp(41px, 11.8vw, 49px);
 			padding: 12px;
 		}
 
@@ -1884,7 +2230,7 @@
 	@supports (-webkit-touch-callout: none) {
 		@media (max-width: 760px) {
 			.hand-panel {
-				--hand-card-w: clamp(42px, 12.2vw, 50px);
+				--hand-card-w: clamp(39px, 11.2vw, 47px);
 			}
 
 			.card-button.selected :global(.card-face) {

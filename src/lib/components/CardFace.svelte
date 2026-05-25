@@ -50,6 +50,7 @@
 		flex: 0 0 auto;
 		width: var(--card-w, 76px);
 		height: calc(var(--card-w, 76px) * 1.4);
+		overflow: hidden;
 		border: 1px solid rgba(24, 22, 18, 0.22);
 		border-radius: 10px;
 		background:
@@ -79,6 +80,7 @@
 		-webkit-font-smoothing: antialiased;
 		backface-visibility: hidden;
 		contain: layout paint;
+		transform-origin: center bottom;
 		transform: translate3d(0, 0, 0);
 		will-change: transform;
 	}
@@ -190,37 +192,45 @@
 
 	@media (max-width: 720px) {
 		.card-face {
-			--card-w: 52px;
+			--card-w: 49px;
 			border-radius: 7px;
 		}
 
 		.card-face.mini {
-			--card-w: 48px;
+			--card-w: 44px;
 		}
 
 		.corner {
-			top: 6px;
-			left: 6px;
-			width: 18px;
+			top: 5px;
+			left: 5px;
+			width: 16px;
 		}
 
 		.corner strong {
+			font-size: 0.72rem;
+		}
+
+		.corner span {
 			font-size: 0.78rem;
 		}
 
+		.bottom {
+			inset: auto 5px 5px auto;
+		}
+
 		.rank-shadow {
-			font-size: 2.8rem;
+			font-size: 2.45rem;
 		}
 
 		.center-suit {
-			font-size: 1.32rem;
+			font-size: 1.16rem;
 		}
 	}
 
 	@supports (-webkit-touch-callout: none) {
 		@media (max-width: 720px) {
 			.card-face {
-				--card-w: 50px;
+				--card-w: 47px;
 			}
 
 			.card-face.selected {
