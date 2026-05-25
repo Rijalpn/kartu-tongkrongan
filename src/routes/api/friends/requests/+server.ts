@@ -39,6 +39,14 @@ type FriendRequestRow = {
 	games_played: number;
 };
 
+type FriendRow = {
+	id: string;
+	email: string;
+	username: string;
+	title: string;
+	games_played: number;
+};
+
 export const GET: RequestHandler = async (event) => {
 	const db = getDb(event);
 	const user = await getUserFromSession(db, event.cookies.get(sessionCookieName));
@@ -78,8 +86,29 @@ export const GET: RequestHandler = async (event) => {
 		.filter((request) => request.direction === 'incoming')
 		.map(toFriendRequestItem);
 	const sent = requests.filter((request) => request.direction === 'sent').map(toFriendRequestItem);
+	const friendRows = await db
+		.prepare(
+			`SELECT
+				users.id,
+				users.email,
+				users.username,
+				users.title,
+				users.games_played
+			FROM friend_requests
+			JOIN users ON users.id = CASE
+				WHEN friend_requests.addressee_id = ?1 THEN friend_requests.requester_id
+				ELSE friend_requests.addressee_id
+			END
+			WHERE (friend_requests.requester_id = ?1 OR friend_requests.addressee_id = ?1)
+				AND friend_requests.status = 'accepted'
+			ORDER BY friend_requests.updated_at DESC
+			LIMIT 80`
+		)
+		.bind(user.id)
+		.all<FriendRow>();
+	const friends = (friendRows.results ?? []).map((friend) => toPublicUser(friend));
 
-	return json({ incoming, sent });
+	return json({ incoming, sent, friends });
 };
 
 export const POST: RequestHandler = async (event) => {

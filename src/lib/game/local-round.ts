@@ -8,6 +8,7 @@ export type LocalPlayer = {
 	name: string;
 	score: number;
 	hand: Card[];
+	cardCount?: number;
 	latestFinishPosition: number;
 	title: string;
 	finished: boolean;
@@ -48,31 +49,50 @@ export type LocalMoveResult = {
 	state: LocalGameState;
 };
 
+type SeedGamePlayer = {
+	id: PlayerId;
+	name: string;
+	score?: number;
+	latestFinishPosition?: number;
+	title?: string;
+};
+
 type CreateGameOptions = {
-	playerCount?: 3 | 4;
+	playerCount?: number;
+	players?: SeedGamePlayer[];
+	starterPlayerId?: PlayerId;
 	targetScore?: number;
 	random?: () => number;
 };
 
-const PLAYER_NAMES = ['Host', 'Raka', 'Dimas', 'Bima'] as const;
 const MAX_LOG_ITEMS = 9;
 
 export function createInitialLocalGame(options: CreateGameOptions = {}): LocalGameState {
-	const playerCount = options.playerCount ?? 4;
+	const playerCount = Math.max(1, options.players?.length ?? options.playerCount ?? 4);
 	const targetScore = options.targetScore ?? 100;
-	const order = Array.from({ length: playerCount }, (_, index) => `p${index + 1}`);
+	const seededPlayers: SeedGamePlayer[] =
+		options.players ??
+		Array.from({ length: playerCount }, (_, index) => ({
+			id: `p${index + 1}`,
+			name: `Player ${index + 1}`
+		}));
+	const order = seededPlayers.map((player) => player.id);
 	const activePlayerId =
-		order[Math.floor((options.random ?? Math.random)() * order.length)] ?? order[0];
+		options.starterPlayerId && order.includes(options.starterPlayerId)
+			? options.starterPlayerId
+			: (order[Math.floor((options.random ?? Math.random)() * order.length)] ?? order[0]);
 	const hands = dealHands(playerCount, options.random);
+	const starterName =
+		seededPlayers.find((player) => player.id === activePlayerId)?.name ?? 'Player 1';
 
 	return {
-		players: order.map((id, index) => ({
-			id,
-			name: PLAYER_NAMES[index],
-			score: 0,
+		players: seededPlayers.map((player, index) => ({
+			id: player.id,
+			name: player.name,
+			score: player.score ?? 0,
 			hand: hands[index],
-			latestFinishPosition: index + 1,
-			title: 'Unranked',
+			latestFinishPosition: player.latestFinishPosition ?? index + 1,
+			title: player.title ?? 'Unranked',
 			finished: false
 		})),
 		order,
@@ -85,20 +105,21 @@ export function createInitialLocalGame(options: CreateGameOptions = {}): LocalGa
 		roundOver: false,
 		matchOver: false,
 		matchWinnerId: null,
-		message: `${PLAYER_NAMES[order.indexOf(activePlayerId)]} wins the starter gacha.`,
-		log: [`Round 1 starts. ${PLAYER_NAMES[order.indexOf(activePlayerId)]} opens the table.`]
+		message: `${starterName} wins the starter gacha.`,
+		log: [`Round 1 starts. ${starterName} opens the table.`]
 	};
 }
 
 export function startNextRound(state: LocalGameState, random?: () => number): LocalGameState {
 	const ranked = rankLocalPlayers(state.players);
 	const order = ranked.map((player) => player.id);
-	const hands = dealHands(order.length as 3 | 4, random);
+	const hands = dealHands(order.length, random);
 	const players = state.players.map((player) => {
 		const handIndex = order.indexOf(player.id);
 		return {
 			...player,
 			hand: hands[handIndex],
+			cardCount: undefined,
 			finished: false
 		};
 	});
@@ -311,7 +332,7 @@ export function rankLocalPlayers(players: LocalPlayer[]): LocalPlayer[] {
 	});
 }
 
-function dealHands(playerCount: 3 | 4, random?: () => number): Card[][] {
+function dealHands(playerCount: number, random?: () => number): Card[][] {
 	const deck = random ? shuffleDeck(createDeck(), random) : shuffleDeckSecure(createDeck());
 
 	return Array.from({ length: playerCount }, (_, playerIndex) => {

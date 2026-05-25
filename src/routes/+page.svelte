@@ -7,10 +7,8 @@
 		comboLabel,
 		createInitialLocalGame,
 		getActivePlayer,
-		playCards,
 		rankLocalPlayers,
-		skipActiveTurn,
-		startNextRound,
+		type LocalGameState,
 		type LocalPlayer,
 		type LocalTablePlay
 	} from '$lib/game/local-round';
@@ -79,11 +77,24 @@
 	type FriendRequestsResponse = {
 		incoming?: FriendRequestItem[];
 		sent?: FriendRequestItem[];
+		friends?: UserProfile[];
 		error?: string;
 	};
 
 	type RoomResponse = {
 		room?: RoomInfo;
+		error?: string;
+	};
+
+	type GameResponse = {
+		room?: RoomInfo;
+		game?: LocalGameState;
+		userPlayerId?: string;
+		error?: string;
+	};
+
+	type AccountResponse = {
+		user?: UserProfile;
 		error?: string;
 	};
 
@@ -117,6 +128,9 @@
 	let roomLoading = $state(false);
 	let roomNotice = $state('');
 	let roomPollHandle = $state<number | null>(null);
+	let gamePollHandle = $state<number | null>(null);
+	let selfPlayerId = $state<string | null>(null);
+	let gameSyncing = $state(false);
 
 	let game = $state(
 		createInitialLocalGame({ playerCount: initialPlayerCount, targetScore: initialTarget })
@@ -125,6 +139,7 @@
 	let isDealing = $state(false);
 	let drawerMode = $state<DrawerMode>(null);
 	let friendPanelOpen = $state(false);
+	let socialPanelMode = $state<'add' | 'list'>('add');
 	let friendSearch = $state('');
 	let friendNotice = $state('');
 	let friendLoading = $state(false);
@@ -133,14 +148,30 @@
 	let friendResults = $state<FriendSearchResult[]>([]);
 	let friendIncoming = $state<FriendRequestItem[]>([]);
 	let friendSent = $state<FriendRequestItem[]>([]);
+	let friendList = $state<UserProfile[]>([]);
 	let friendPollHandle = $state<number | null>(null);
+	let profileMenuOpen = $state(false);
+	let profilePanelOpen = $state(false);
+	let profileUsername = $state('');
+	let profileCurrentPassword = $state('');
+	let profileNewPassword = $state('');
+	let profileConfirmPassword = $state('');
+	let profileNotice = $state('');
+	let profileSaving = $state(false);
 
 	let activePlayer = $derived(getActivePlayer(game));
+	let selfPlayer = $derived(
+		(selfPlayerId ? game.players.find((player) => player.id === selfPlayerId) : null) ??
+			activePlayer
+	);
 	let selectedCards = $derived(
-		activePlayer.hand.filter((card) => selectedCodes.includes(cardCode(card)))
+		selfPlayer.hand.filter((card) => selectedCodes.includes(cardCode(card)))
 	);
 	let selectedCombo = $derived(evaluateCombo(selectedCards));
 	let selectedCanPlay = $derived(canBeat(game.table.combo, selectedCombo));
+	let isMyTurn = $derived(
+		selfPlayer.id === game.activePlayerId && !game.roundOver && !game.matchOver
+	);
 	let rankedPlayers = $derived(rankLocalPlayers(game.players));
 	let orderedPlayers = $derived(
 		game.order
@@ -161,7 +192,7 @@
 				: 'No cards'
 	);
 	let canPlaySelection = $derived(
-		selectedCards.length > 0 && selectedCanPlay && !game.roundOver && !game.matchOver
+		selectedCards.length > 0 && selectedCanPlay && isMyTurn && !gameSyncing
 	);
 	let isRoomMaster = $derived(
 		Boolean(profile && currentRoom && profile.id === currentRoom.masterUserId)
@@ -195,6 +226,7 @@
 		return () => {
 			stopFriendPolling();
 			stopRoomPolling();
+			stopGamePolling();
 		};
 	});
 
@@ -202,8 +234,7 @@
 		const result = await callAuth('/api/auth/me');
 
 		if (result.user) {
-			profile = result.user;
-			screenMode = 'home';
+			setProfile(result.user);
 		}
 	}
 
@@ -310,6 +341,7 @@
 
 	function setProfile(user: UserProfile) {
 		profile = user;
+		profileUsername = user.username;
 		authError = '';
 		screenMode = 'home';
 		startFriendPolling();
@@ -360,7 +392,9 @@
 		await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
 		stopFriendPolling();
 		stopRoomPolling();
+		stopGamePolling();
 		profile = null;
+		selfPlayerId = null;
 		authName = '';
 		authEmail = '';
 		authPassword = '';
@@ -370,12 +404,16 @@
 		registerStep = 'credentials';
 		currentRoom = null;
 		selectedCodes = [];
+		gameSyncing = false;
 		drawerMode = null;
 		closeFriendPanel();
+		closeProfilePanel();
+		profileMenuOpen = false;
 		friendSearch = '';
 		friendResults = [];
 		friendIncoming = [];
 		friendSent = [];
+		friendList = [];
 		screenMode = 'auth';
 	}
 
@@ -399,7 +437,6 @@
 		}
 
 		applyRoom(result.room);
-		resetLocalGame(result.room.playerCount, result.room.targetScore);
 		startRoomPolling(result.room.code);
 		screenMode = 'room';
 	}
@@ -430,7 +467,6 @@
 		}
 
 		applyRoom(result.room);
-		resetLocalGame(result.room.playerCount, result.room.targetScore);
 		startRoomPolling(result.room.code);
 		screenMode = 'room';
 	}
@@ -463,7 +499,13 @@
 		if (currentRoom) {
 			await refreshCurrentRoom();
 			startRoomPolling(currentRoom.code);
-			screenMode = 'room';
+			if (currentRoom.status === 'Playing') {
+				await loadGameState(currentRoom.code);
+				startGamePolling(currentRoom.code);
+				screenMode = 'table';
+			} else {
+				screenMode = 'room';
+			}
 		}
 	}
 
@@ -501,7 +543,8 @@
 		if (result.room) {
 			applyRoom(result.room);
 			if (result.room.status === 'Playing' && screenMode === 'room') {
-				resetLocalGame(result.room.playerCount, result.room.targetScore);
+				await loadGameState(result.room.code);
+				startGamePolling(result.room.code);
 				screenMode = 'table';
 			}
 		}
@@ -520,6 +563,54 @@
 		if (roomPollHandle !== null) {
 			window.clearInterval(roomPollHandle);
 			roomPollHandle = null;
+		}
+	}
+
+	async function loadGameState(code = currentRoom?.code) {
+		if (!code) return;
+
+		const result = await callGame(`/api/rooms/${code}/game`);
+
+		if (result.game) {
+			applyGameResponse(result);
+			return;
+		}
+
+		if (result.room) {
+			applyRoom(result.room);
+		}
+	}
+
+	function applyGameResponse(result: GameResponse) {
+		if (result.room) {
+			applyRoom(result.room);
+		}
+
+		if (result.game) {
+			game = result.game;
+			selfPlayerId = result.userPlayerId ?? selfPlayerId;
+			selectedCodes = selectedCodes.filter((code) =>
+				(selfPlayerId
+					? result.game?.players.find((player) => player.id === selfPlayerId)
+					: null
+				)?.hand.some((card) => cardCode(card) === code)
+			);
+		}
+	}
+
+	function startGamePolling(code: string) {
+		stopGamePolling();
+		gamePollHandle = window.setInterval(() => {
+			if (currentRoom?.code === code && screenMode === 'table') {
+				void loadGameState(code);
+			}
+		}, 1200);
+	}
+
+	function stopGamePolling() {
+		if (gamePollHandle !== null) {
+			window.clearInterval(gamePollHandle);
+			gamePollHandle = null;
 		}
 	}
 
@@ -544,7 +635,34 @@
 		}
 	}
 
-	function openFriendPanel() {
+	async function callGame(path: string, init?: RequestInit): Promise<GameResponse> {
+		try {
+			const response = await fetch(path, {
+				...init,
+				headers: {
+					...(init?.body ? { 'content-type': 'application/json' } : {}),
+					...(init?.headers ?? {})
+				}
+			});
+			const result = (await response.json().catch(() => ({}))) as GameResponse;
+
+			if (!response.ok) {
+				return {
+					error: result.error ?? 'Game sync belum siap.',
+					game: result.game,
+					room: result.room,
+					userPlayerId: result.userPlayerId
+				};
+			}
+
+			return result;
+		} catch {
+			return { error: 'Koneksi game gagal.' };
+		}
+	}
+
+	function openFriendPanel(mode: 'add' | 'list' = 'add') {
+		socialPanelMode = mode;
 		friendPanelOpen = true;
 		friendNotice = '';
 		void refreshFriendRequests();
@@ -581,6 +699,7 @@
 		if (!result.error) {
 			friendIncoming = result.incoming ?? [];
 			friendSent = result.sent ?? [];
+			friendList = result.friends ?? [];
 		}
 	}
 
@@ -680,12 +799,110 @@
 		}
 	}
 
-	function leaveRoom() {
+	function toggleProfileMenu() {
+		profileMenuOpen = !profileMenuOpen;
+	}
+
+	function openProfilePanel() {
+		profileMenuOpen = false;
+		profilePanelOpen = true;
+		profileUsername = profile?.username ?? '';
+		profileCurrentPassword = '';
+		profileNewPassword = '';
+		profileConfirmPassword = '';
+		profileNotice = '';
+	}
+
+	function closeProfilePanel() {
+		profilePanelOpen = false;
+		profileNotice = '';
+		profileSaving = false;
+		profileCurrentPassword = '';
+		profileNewPassword = '';
+		profileConfirmPassword = '';
+	}
+
+	async function saveProfile() {
+		if (!profile || profileSaving) return;
+
+		const username = profileUsername.trim().replace(/\s+/g, ' ');
+		if (username.length < 3) {
+			profileNotice = 'Username minimal 3 karakter.';
+			return;
+		}
+
+		if (profileNewPassword || profileConfirmPassword || profileCurrentPassword) {
+			if (profileNewPassword.length < 6) {
+				profileNotice = 'Password baru minimal 6 karakter.';
+				return;
+			}
+
+			if (profileNewPassword !== profileConfirmPassword) {
+				profileNotice = 'Konfirmasi password belum sama.';
+				return;
+			}
+		}
+
+		profileSaving = true;
+		profileNotice = '';
+		const result = await callAccount('/api/account', {
+			method: 'PATCH',
+			body: JSON.stringify({
+				username,
+				currentPassword: profileCurrentPassword,
+				newPassword: profileNewPassword
+			})
+		});
+		profileSaving = false;
+
+		if (result.error || !result.user) {
+			profileNotice = result.error ?? 'Profil gagal diupdate.';
+			return;
+		}
+
+		profile = result.user;
+		profileUsername = result.user.username;
+		profileCurrentPassword = '';
+		profileNewPassword = '';
+		profileConfirmPassword = '';
+		profileNotice = 'Profil sudah diupdate.';
+	}
+
+	async function callAccount(path: string, init?: RequestInit): Promise<AccountResponse> {
+		try {
+			const response = await fetch(path, {
+				...init,
+				headers: {
+					...(init?.body ? { 'content-type': 'application/json' } : {}),
+					...(init?.headers ?? {})
+				}
+			});
+			const result = (await response.json().catch(() => ({}))) as AccountResponse;
+
+			if (!response.ok) {
+				return { error: result.error ?? 'Account service belum siap.' };
+			}
+
+			return result;
+		} catch {
+			return { error: 'Koneksi account gagal.' };
+		}
+	}
+
+	async function leaveRoom() {
+		const code = currentRoom?.code;
+		if (code) {
+			await callRoom(`/api/rooms/${code}/leave`, { method: 'POST' });
+		}
+
 		currentRoom = null;
 		selectedCodes = [];
+		selfPlayerId = null;
+		gameSyncing = false;
 		drawerMode = null;
 		roomNotice = '';
 		stopRoomPolling();
+		stopGamePolling();
 		screenMode = 'home';
 	}
 
@@ -709,24 +926,13 @@
 			applyRoom(result.room);
 		}
 
-		resetLocalGame(currentRoom.playerCount, currentRoom.targetScore);
+		await loadGameState(currentRoom.code);
+		startGamePolling(currentRoom.code);
 		screenMode = 'table';
 	}
 
-	function resetLocalGame(nextPlayerCount = playerCount, nextTarget = target) {
-		if (isDealing) {
-			return;
-		}
-
-		playerCount = nextPlayerCount;
-		target = nextTarget;
-		game = createInitialLocalGame({ playerCount: nextPlayerCount, targetScore: nextTarget });
-		selectedCodes = [];
-		drawerMode = null;
-	}
-
 	function toggleCard(card: Card) {
-		if (game.roundOver || game.matchOver || isDealing) {
+		if (game.roundOver || game.matchOver || isDealing || !isMyTurn) {
 			return;
 		}
 
@@ -736,57 +942,68 @@
 			: [...selectedCodes, code];
 	}
 
-	function handlePlay() {
-		if (isDealing) {
+	async function handlePlay() {
+		if (isDealing || gameSyncing || !currentRoom) {
 			return;
 		}
 
-		const wasRoundOver = game.roundOver;
-		const result = playCards(game, game.activePlayerId, selectedCards);
-		game = result.state;
+		gameSyncing = true;
+		const result = await callGame(`/api/rooms/${currentRoom.code}/game/play`, {
+			method: 'POST',
+			body: JSON.stringify({ cards: selectedCards })
+		});
+		gameSyncing = false;
 
-		if (result.ok) {
+		if (result.game) {
+			applyGameResponse(result);
 			selectedCodes = [];
-			trackRoomMove(!wasRoundOver && result.state.roundOver);
+		}
+
+		if (result.error) {
+			game = { ...game, message: result.error };
 		}
 	}
 
-	function handleSkip() {
-		if (isDealing) {
+	async function handleSkip() {
+		if (isDealing || gameSyncing || !currentRoom) {
 			return;
 		}
 
-		const result = skipActiveTurn(game, game.activePlayerId);
-		game = result.state;
+		gameSyncing = true;
+		const result = await callGame(`/api/rooms/${currentRoom.code}/game/skip`, { method: 'POST' });
+		gameSyncing = false;
 		selectedCodes = [];
 
-		if (result.ok) {
-			trackRoomMove(false);
-		}
-	}
-
-	function trackRoomMove(roundClosed: boolean) {
-		if (!currentRoom) {
-			return;
+		if (result.game) {
+			applyGameResponse(result);
 		}
 
-		currentRoom = {
-			...currentRoom,
-			roundsPlayed: currentRoom.roundsPlayed + (roundClosed ? 1 : 0),
-			totalMoves: currentRoom.totalMoves + 1
-		};
+		if (result.error) {
+			game = { ...game, message: result.error };
+		}
 	}
 
 	function handleNextRound() {
-		if (isDealing || !game.roundOver || game.matchOver) {
+		if (isDealing || gameSyncing || !currentRoom || !game.roundOver || game.matchOver) {
 			return;
 		}
 
 		isDealing = true;
+		gameSyncing = true;
 		selectedCodes = [];
+		const code = currentRoom.code;
 
-		window.setTimeout(() => {
-			game = startNextRound(game);
+		window.setTimeout(async () => {
+			const result = await callGame(`/api/rooms/${code}/game/next-round`, {
+				method: 'POST'
+			});
+			gameSyncing = false;
+			if (result.game) {
+				applyGameResponse(result);
+			}
+			if (result.error) {
+				game = { ...game, message: result.error };
+			}
 			isDealing = false;
 		}, 920);
 	}
@@ -807,11 +1024,13 @@
 			return `finished / ${player.score} pts`;
 		}
 
-		if (player.hand.length <= hiddenCardCountAt) {
+		const cardCount = player.cardCount ?? player.hand.length;
+
+		if (cardCount <= hiddenCardCountAt) {
 			return `cards hidden / ${player.score} pts`;
 		}
 
-		return `${player.hand.length} cards / ${player.score} pts`;
+		return `${cardCount} cards / ${player.score} pts`;
 	}
 
 	function tablePlayKey(play: LocalTablePlay, index: number): string {
@@ -1021,17 +1240,36 @@
 				</div>
 			</div>
 			<div class="header-actions">
-				<button type="button" class="friend-trigger" onclick={openFriendPanel}>
+				<button type="button" class="friend-trigger" onclick={() => openFriendPanel('add')}>
 					<span aria-hidden="true"><i>♠</i><i>♦</i></span>
 					Add Friend
 					{#if friendBadge > 0}
 						<b>{friendBadge}</b>
 					{/if}
 				</button>
-				<div class="profile-chip">
-					<span>{profile?.avatar}</span>
-					<strong>{profile?.username}</strong>
-					<button type="button" class="icon-button" onclick={logout}>Logout</button>
+				<button
+					type="button"
+					class="friend-trigger friend-list-trigger"
+					onclick={() => openFriendPanel('list')}
+				>
+					<span aria-hidden="true"><i>â™£</i><i>â™¥</i></span>
+					Friendlist
+					{#if friendList.length > 0}
+						<b>{friendList.length}</b>
+					{/if}
+				</button>
+				<div class="profile-menu">
+					<button type="button" class="profile-chip" onclick={toggleProfileMenu}>
+						<span>{profile?.avatar}</span>
+						<strong>{profile?.username}</strong>
+						<i aria-hidden="true"></i>
+					</button>
+					{#if profileMenuOpen}
+						<div class="profile-dropdown">
+							<button type="button" onclick={openProfilePanel}>Profil akun</button>
+							<button type="button" onclick={logout}>Logout</button>
+						</div>
+					{/if}
 				</div>
 			</div>
 		</header>
@@ -1141,28 +1379,68 @@
 					<header>
 						<div>
 							<p class="eyebrow">Social</p>
-							<h2>Add Friend</h2>
+							<h2>{socialPanelMode === 'list' ? 'Friendlist' : 'Add Friend'}</h2>
 						</div>
 						<button type="button" class="icon-button" onclick={closeFriendPanel}>Close</button>
 					</header>
 
-					<form
-						class="friend-finder"
-						onsubmit={(event) => (event.preventDefault(), searchFriendByUsername())}
-					>
-						<label>
-							<span>Cari username</span>
-							<input
-								autocomplete="off"
-								maxlength="18"
-								placeholder="ketik username"
-								bind:value={friendSearch}
-							/>
-						</label>
-						<button class="primary" disabled={friendLoading} type="submit">
-							{friendLoading ? 'Mencari...' : 'Search'}
-						</button>
-					</form>
+					<div class="social-tabs">
+						<button
+							class:chosen={socialPanelMode === 'add'}
+							type="button"
+							onclick={() => (socialPanelMode = 'add')}>Cari teman</button
+						>
+						<button
+							class:chosen={socialPanelMode === 'list'}
+							type="button"
+							onclick={() => (socialPanelMode = 'list')}>Daftar teman</button
+						>
+					</div>
+
+					{#if socialPanelMode === 'list'}
+						<div class="request-tray friendlist-tray">
+							<div class="request-tray-head">
+								<strong>Teman</strong>
+								<small>{friendInboxLoading ? 'Syncing' : `${friendList.length} teman`}</small>
+							</div>
+							{#if friendList.length > 0}
+								<div class="friend-results compact-results">
+									{#each friendList as friend (friend.id)}
+										<article>
+											<span>{friend.avatar}</span>
+											<div>
+												<strong>{friend.username}</strong>
+												<small>{friend.title}</small>
+											</div>
+											<b class="online-dot">Friend</b>
+										</article>
+									{/each}
+								</div>
+							{:else}
+								<p class="request-empty">Friendlist masih kosong.</p>
+							{/if}
+						</div>
+					{/if}
+
+					{#if socialPanelMode === 'add'}
+						<form
+							class="friend-finder"
+							onsubmit={(event) => (event.preventDefault(), searchFriendByUsername())}
+						>
+							<label>
+								<span>Cari username</span>
+								<input
+									autocomplete="off"
+									maxlength="18"
+									placeholder="ketik username"
+									bind:value={friendSearch}
+								/>
+							</label>
+							<button class="primary" disabled={friendLoading} type="submit">
+								{friendLoading ? 'Mencari...' : 'Search'}
+							</button>
+						</form>
+					{/if}
 
 					<div class="request-tray">
 						<div class="request-tray-head">
@@ -1207,7 +1485,7 @@
 						{/if}
 					</div>
 
-					{#if friendLoading}
+					{#if socialPanelMode === 'add' && friendLoading}
 						<div class="friend-skeleton" aria-live="polite">
 							{#each skeletonRows as row (row)}
 								<article>
@@ -1220,7 +1498,7 @@
 								</article>
 							{/each}
 						</div>
-					{:else if friendResults.length > 0}
+					{:else if socialPanelMode === 'add' && friendResults.length > 0}
 						<div class="friend-results">
 							{#each friendResults as friend (friend.id)}
 								<article>
@@ -1248,7 +1526,7 @@
 								</article>
 							{/each}
 						</div>
-					{:else}
+					{:else if socialPanelMode === 'add'}
 						<div class="friend-empty" aria-hidden={!friendNotice}>
 							<div class="mini-hand">
 								<span>♠</span>
@@ -1259,9 +1537,82 @@
 						</div>
 					{/if}
 
-					{#if friendNotice && friendResults.length > 0}
+					{#if socialPanelMode === 'add' && friendNotice && friendResults.length > 0}
 						<p class="friend-notice">{friendNotice}</p>
 					{/if}
+				</div>
+			</div>
+		{/if}
+
+		{#if profilePanelOpen}
+			<div class="friend-layer profile-layer">
+				<button
+					type="button"
+					class="friend-layer-dismiss"
+					aria-label="Close profile"
+					onclick={closeProfilePanel}
+				></button>
+				<div
+					class="friend-panel profile-panel"
+					aria-label="Profile account"
+					aria-modal="true"
+					role="dialog"
+				>
+					<header>
+						<div>
+							<p class="eyebrow">Account</p>
+							<h2>Profil akun</h2>
+						</div>
+						<button type="button" class="icon-button" onclick={closeProfilePanel}>Close</button>
+					</header>
+
+					<div class="profile-summary">
+						<span>{profile?.avatar}</span>
+						<div>
+							<strong>{profile?.username}</strong>
+							<small>{profile?.email}</small>
+						</div>
+					</div>
+
+					<form class="auth-form" onsubmit={(event) => (event.preventDefault(), saveProfile())}>
+						<label>
+							<span>Username</span>
+							<input maxlength="18" bind:value={profileUsername} />
+						</label>
+						<label>
+							<span>Password lama</span>
+							<input
+								autocomplete="current-password"
+								placeholder="isi kalau mau ganti password"
+								type="password"
+								bind:value={profileCurrentPassword}
+							/>
+						</label>
+						<label>
+							<span>Password baru</span>
+							<input
+								autocomplete="new-password"
+								placeholder="minimal 6 karakter"
+								type="password"
+								bind:value={profileNewPassword}
+							/>
+						</label>
+						<label>
+							<span>Konfirmasi password</span>
+							<input
+								autocomplete="new-password"
+								placeholder="ulang password baru"
+								type="password"
+								bind:value={profileConfirmPassword}
+							/>
+						</label>
+						{#if profileNotice}
+							<p class="friend-notice">{profileNotice}</p>
+						{/if}
+						<button type="submit" class="primary start-button" disabled={profileSaving}>
+							{profileSaving ? 'Saving...' : 'Simpan profil'}
+						</button>
+					</form>
 				</div>
 			</div>
 		{/if}
@@ -1425,6 +1776,9 @@
 					class="icon-button"
 					onclick={() => openDrawer('room')}>Room</button
 				>
+				<button disabled={isDealing} type="button" class="icon-button" onclick={leaveRoom}
+					>Leave</button
+				>
 				<div class="round-pill">Round {game.roundNumber}</div>
 			</div>
 		</header>
@@ -1497,7 +1851,7 @@
 			<div class="hand-header">
 				<div>
 					<p class="eyebrow">Active hand</p>
-					<h2>{activePlayer.name}</h2>
+					<h2>{selfPlayer.name}</h2>
 				</div>
 				<div class:bad={!selectedCanPlay && selectedCards.length > 0} class="combo-readout">
 					<span>{selectedCards.length} selected</span>
@@ -1506,11 +1860,11 @@
 			</div>
 
 			<div class="hand-scroll">
-				<div class:compact={activePlayer.hand.length > 8} class="hand">
-					{#each activePlayer.hand as card, index (cardCode(card))}
+				<div class:compact={selfPlayer.hand.length > 8} class="hand">
+					{#each selfPlayer.hand as card, index (cardCode(card))}
 						<button
 							aria-pressed={selectedCodes.includes(cardCode(card))}
-							disabled={isDealing}
+							disabled={isDealing || !isMyTurn}
 							class:selected={selectedCodes.includes(cardCode(card))}
 							class="card-button"
 							style={`--card-order: ${index}`}
@@ -1535,7 +1889,11 @@
 						Play
 					</button>
 					<button
-						disabled={!game.table.combo || game.roundOver || game.matchOver || isDealing}
+						disabled={!isMyTurn ||
+							!game.table.combo ||
+							game.roundOver ||
+							game.matchOver ||
+							isDealing}
 						type="button"
 						class="secondary"
 						onclick={handleSkip}
@@ -1890,6 +2248,98 @@
 		border-radius: 999px;
 		padding: 6px;
 		background: rgba(14, 13, 9, 0.42);
+		color: #f8f2e4;
+	}
+
+	.profile-menu {
+		position: relative;
+	}
+
+	.profile-chip i {
+		display: grid;
+		width: 18px;
+		gap: 4px;
+	}
+
+	.profile-chip i::before,
+	.profile-chip i::after {
+		display: block;
+		height: 2px;
+		border-radius: 999px;
+		background: rgba(248, 242, 228, 0.84);
+		content: '';
+	}
+
+	.profile-dropdown {
+		position: absolute;
+		z-index: 30;
+		top: calc(100% + 8px);
+		right: 0;
+		display: grid;
+		width: 180px;
+		gap: 6px;
+		border: 1px solid rgba(248, 242, 228, 0.16);
+		border-radius: 10px;
+		padding: 8px;
+		background:
+			linear-gradient(145deg, rgba(20, 20, 15, 0.96), rgba(12, 16, 12, 0.9)), rgba(14, 13, 9, 0.94);
+		box-shadow: 0 18px 32px rgba(0, 0, 0, 0.28);
+		animation: panel-pop 160ms ease-out;
+	}
+
+	.profile-dropdown button {
+		justify-content: start;
+		width: 100%;
+		background: rgba(248, 242, 228, 0.08);
+		color: #f8f2e4;
+		text-align: left;
+	}
+
+	.social-tabs {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.profile-summary {
+		display: grid;
+		grid-template-columns: 44px minmax(0, 1fr);
+		align-items: center;
+		gap: 12px;
+		border: 1px solid rgba(248, 242, 228, 0.12);
+		border-radius: 10px;
+		padding: 10px;
+		background: rgba(248, 242, 228, 0.055);
+	}
+
+	.profile-summary > span {
+		display: grid;
+		width: 44px;
+		aspect-ratio: 1;
+		place-items: center;
+		border-radius: 999px;
+		background: linear-gradient(145deg, #e5c05f, #bd893c);
+		color: #171611;
+		font-weight: 950;
+	}
+
+	.profile-summary div {
+		min-width: 0;
+	}
+
+	.profile-summary strong,
+	.profile-summary small {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.profile-summary small,
+	.online-dot {
+		color: rgba(248, 242, 228, 0.68);
+		font-size: 0.76rem;
+		font-weight: 850;
 	}
 
 	.friend-trigger {
@@ -1945,6 +2395,20 @@
 		font-size: 0.74rem;
 		font-weight: 950;
 		box-shadow: 0 0 0 3px rgba(255, 105, 97, 0.12);
+	}
+
+	.friend-list-trigger span {
+		font-size: 0;
+	}
+
+	.friend-list-trigger span::before {
+		content: 'FR';
+		font-size: 0.72rem;
+		font-weight: 950;
+	}
+
+	.friend-list-trigger i {
+		display: none;
 	}
 
 	.profile-chip span,
@@ -3361,7 +3825,7 @@
 
 		.table-actions {
 			display: grid;
-			grid-template-columns: repeat(4, minmax(0, 1fr));
+			grid-template-columns: repeat(5, minmax(0, 1fr));
 			width: 100%;
 		}
 
