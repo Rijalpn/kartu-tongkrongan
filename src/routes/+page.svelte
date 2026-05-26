@@ -1754,8 +1754,20 @@
 								<strong>Teman</strong>
 								<small>{talkLoading ? 'Syncing' : `${talkThreads.length} chat`}</small>
 							</div>
-							<div class="talk-thread-list">
-								{#if talkThreads.length > 0}
+							<div class:syncing={talkLoading} class="talk-thread-list">
+								{#if talkLoading && talkThreads.length === 0}
+									<div class="talk-thread-skeleton" aria-live="polite">
+										{#each skeletonRows as row (row)}
+											<article>
+												<span></span>
+												<div>
+													<i></i>
+													<b></b>
+												</div>
+											</article>
+										{/each}
+									</div>
+								{:else if talkThreads.length > 0}
 									{#each talkThreads as thread (thread.friend.id)}
 										<button
 											type="button"
@@ -1783,7 +1795,17 @@
 						<section class="talk-chat">
 							{#if activeTalkThreadId}
 								<div class="talk-messages" aria-live="polite">
-									{#if talkMessages.length > 0}
+									{#if talkLoading && talkMessages.length === 0}
+										<div class="talk-message-skeleton" aria-live="polite">
+											{#each skeletonRows as row (row)}
+												<article class:mine={row % 2 === 1}>
+													<span></span>
+													<i></i>
+													<b></b>
+												</article>
+											{/each}
+										</div>
+									{:else if talkMessages.length > 0}
 										{#each talkMessages as message (message.id)}
 											<article class:mine={message.sender.id === profile?.id} class="talk-message">
 												<div class="talk-bubble">
@@ -3372,6 +3394,10 @@
 		scrollbar-width: thin;
 	}
 
+	.talk-thread-list.syncing {
+		animation: soft-sync 1.2s ease-in-out infinite alternate;
+	}
+
 	.talk-thread-list {
 		max-height: 480px;
 	}
@@ -3393,6 +3419,29 @@
 	.talk-thread-list button:hover {
 		border-color: rgba(229, 201, 118, 0.4);
 		background: linear-gradient(135deg, rgba(229, 201, 118, 0.16), rgba(248, 242, 228, 0.06));
+	}
+
+	.talk-thread-skeleton {
+		display: grid;
+		gap: 8px;
+	}
+
+	.talk-thread-skeleton article {
+		display: grid;
+		grid-template-columns: 38px minmax(0, 1fr);
+		align-items: center;
+		gap: 10px;
+		min-height: 64px;
+		border: 1px solid rgba(248, 242, 228, 0.08);
+		border-radius: 10px;
+		padding: 9px 10px;
+		background: rgba(14, 13, 9, 0.34);
+	}
+
+	.talk-thread-skeleton div,
+	.talk-message-skeleton article {
+		display: grid;
+		gap: 8px;
 	}
 
 	.talk-thread-list span {
@@ -3440,6 +3489,26 @@
 		min-height: 0;
 		max-height: 430px;
 		padding: 4px 3px 12px;
+	}
+
+	.talk-message-skeleton {
+		display: grid;
+		align-content: end;
+		gap: 10px;
+		min-height: 240px;
+	}
+
+	.talk-message-skeleton article {
+		width: min(72%, 420px);
+		border: 1px solid rgba(248, 242, 228, 0.08);
+		border-radius: 12px;
+		padding: 11px;
+		background: rgba(14, 13, 9, 0.42);
+	}
+
+	.talk-message-skeleton article.mine {
+		justify-self: end;
+		background: linear-gradient(135deg, rgba(229, 201, 118, 0.11), rgba(18, 18, 13, 0.58));
 	}
 
 	.talk-message {
@@ -3577,6 +3646,61 @@
 	.reaction-row b {
 		min-width: 14px;
 		font-size: 0.68rem;
+	}
+
+	.talk-thread-skeleton span,
+	.talk-thread-skeleton i,
+	.talk-thread-skeleton b,
+	.talk-message-skeleton span,
+	.talk-message-skeleton i,
+	.talk-message-skeleton b {
+		display: block;
+		position: relative;
+		overflow: hidden;
+		border-radius: 999px;
+		background: rgba(248, 242, 228, 0.1);
+	}
+
+	.talk-thread-skeleton span {
+		width: 38px;
+		aspect-ratio: 1;
+		background:
+			linear-gradient(110deg, transparent 0 34%, rgba(255, 255, 255, 0.35) 46%, transparent 58%),
+			linear-gradient(145deg, rgba(229, 192, 95, 0.95), rgba(93, 150, 104, 0.78));
+		background-size:
+			220% 100%,
+			auto;
+		animation: skeleton-sweep 1.3s linear infinite;
+	}
+
+	.talk-thread-skeleton i,
+	.talk-message-skeleton span {
+		width: 62%;
+		height: 10px;
+	}
+
+	.talk-thread-skeleton b,
+	.talk-message-skeleton i,
+	.talk-message-skeleton b {
+		width: 42%;
+		height: 9px;
+	}
+
+	.talk-message-skeleton b {
+		width: 24%;
+	}
+
+	.talk-thread-skeleton i::after,
+	.talk-thread-skeleton b::after,
+	.talk-message-skeleton span::after,
+	.talk-message-skeleton i::after,
+	.talk-message-skeleton b::after {
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(90deg, transparent, rgba(229, 201, 118, 0.22), transparent);
+		content: '';
+		transform: translateX(-100%);
+		animation: shimmer 1.2s linear infinite;
 	}
 
 	.talk-composer {
@@ -4635,6 +4759,12 @@
 		to {
 			opacity: 1;
 			transform: translate3d(0, 0, 0) scale(1);
+		}
+	}
+
+	@keyframes soft-sync {
+		to {
+			filter: saturate(1.08);
 		}
 	}
 
