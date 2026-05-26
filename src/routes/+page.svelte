@@ -148,10 +148,10 @@
 	const hiddenCardCountAt = 5;
 	const skeletonRows = [0, 1, 2] as const;
 	const talkReactionOptions = [
-		{ id: 'heart', label: 'Love' },
-		{ id: 'laugh', label: 'Haha' },
-		{ id: 'fire', label: 'Fire' },
-		{ id: 'clap', label: 'Nice' }
+		{ id: 'heart', icon: '\u2764\ufe0f', label: 'Love' },
+		{ id: 'laugh', icon: '\ud83d\ude02', label: 'Haha' },
+		{ id: 'fire', icon: '\ud83d\udd25', label: 'Fire' },
+		{ id: 'clap', icon: '\ud83d\udc4f', label: 'Nice' }
 	] as const;
 	const dealTargets = [
 		{ x: '-36vw', y: '-19vh', rotate: '-10deg' },
@@ -1343,13 +1343,37 @@
 		return `${index}-${play.playedById}-${play.cards.map(cardCode).join('-')}`;
 	}
 
+	function parseServerTime(value: string): Date | null {
+		if (!value) return null;
+
+		const isoLike = value.replace(' ', 'T');
+		const hasTimezone = /(?:z|[+-]\d{2}:?\d{2})$/i.test(isoLike);
+		const normalized = hasTimezone ? isoLike : `${isoLike}Z`;
+		const date = new Date(normalized);
+
+		return Number.isNaN(date.getTime()) ? null : date;
+	}
+
 	function talkTime(value: string): string {
-		if (!value) return '';
+		const date = parseServerTime(value);
+		if (!date) return '';
 
 		return new Intl.DateTimeFormat('id-ID', {
 			hour: '2-digit',
-			minute: '2-digit'
-		}).format(new Date(value));
+			minute: '2-digit',
+			timeZone: 'Asia/Jakarta'
+		}).format(date);
+	}
+
+	function talkDateTimeTitle(value: string): string {
+		const date = parseServerTime(value);
+		if (!date) return '';
+
+		return new Intl.DateTimeFormat('id-ID', {
+			dateStyle: 'medium',
+			timeStyle: 'short',
+			timeZone: 'Asia/Jakarta'
+		}).format(date);
 	}
 
 	function talkPreview(thread: TalkThread): string {
@@ -1744,7 +1768,9 @@
 												<small>{talkPreview(thread)}</small>
 											</div>
 											{#if thread.lastMessage}
-												<time>{talkTime(thread.lastMessage.createdAt)}</time>
+												<time title={talkDateTimeTitle(thread.lastMessage.createdAt)}
+													>{talkTime(thread.lastMessage.createdAt)} WIB</time
+												>
 											{/if}
 										</button>
 									{/each}
@@ -1763,7 +1789,9 @@
 												<div class="talk-bubble">
 													<div class="talk-meta">
 														<strong>{message.sender.username}</strong>
-														<time>{talkTime(message.createdAt)}</time>
+														<time title={talkDateTimeTitle(message.createdAt)}
+															>{talkTime(message.createdAt)} WIB</time
+														>
 													</div>
 													{#if message.replyTo}
 														<button
@@ -1785,9 +1813,11 @@
 																<button
 																	type="button"
 																	class:active={reactedByMe(message, reaction.id)}
+																	aria-label={`${reaction.label} reaction`}
+																	title={reaction.label}
 																	onclick={() => reactTalkMessage(message, reaction.id)}
 																>
-																	{reaction.label}
+																	<span aria-hidden="true">{reaction.icon}</span>
 																	{#if reactionCount(message, reaction.id) > 0}
 																		<b>{reactionCount(message, reaction.id)}</b>
 																	{/if}
@@ -2878,7 +2908,29 @@
 	}
 
 	.talk-trigger {
+		position: relative;
+		overflow: hidden;
 		background: linear-gradient(135deg, rgba(80, 152, 111, 0.28), rgba(229, 201, 118, 0.12));
+	}
+
+	.talk-trigger::after {
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			120deg,
+			transparent 20%,
+			rgba(255, 255, 255, 0.16),
+			transparent 80%
+		);
+		content: '';
+		pointer-events: none;
+		transform: translateX(-120%);
+		animation: talk-trigger-sheen 2.8s ease-in-out infinite;
+	}
+
+	.talk-trigger > * {
+		position: relative;
+		z-index: 1;
 	}
 
 	.talk-trigger span {
@@ -3223,7 +3275,7 @@
 		background:
 			linear-gradient(145deg, rgba(16, 20, 15, 0.94), rgba(18, 14, 16, 0.92)), rgba(14, 13, 9, 0.92);
 		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.34);
-		animation: talk-panel-in 180ms ease-out;
+		animation: talk-panel-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 
 	.talk-panel::before {
@@ -3316,6 +3368,7 @@
 		display: grid;
 		gap: 8px;
 		overflow-y: auto;
+		scroll-behavior: smooth;
 		scrollbar-width: thin;
 	}
 
@@ -3407,7 +3460,7 @@
 		padding: 10px;
 		background: rgba(14, 13, 9, 0.56);
 		box-shadow: 0 12px 24px rgba(0, 0, 0, 0.16);
-		animation: message-in 150ms ease-out;
+		animation: message-in 190ms cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 
 	.talk-message.mine .talk-bubble {
@@ -3489,13 +3542,41 @@
 		flex-wrap: wrap;
 	}
 
+	.reaction-row button {
+		display: inline-flex;
+		min-width: 36px;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		padding-inline: 9px;
+		transform: translateZ(0);
+		transition:
+			transform 150ms ease,
+			background 150ms ease,
+			box-shadow 150ms ease;
+	}
+
+	.reaction-row button span {
+		display: inline-grid;
+		place-items: center;
+		font-size: 1rem;
+		line-height: 1;
+		filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.22));
+	}
+
+	.reaction-row button:hover:not(:disabled) {
+		transform: translateY(-2px) scale(1.04);
+	}
+
 	.reaction-row button.active {
 		background: #e5c05f;
 		color: #171611;
+		box-shadow: 0 0 0 3px rgba(229, 201, 118, 0.12);
 	}
 
 	.reaction-row b {
-		margin-left: 4px;
+		min-width: 14px;
+		font-size: 0.68rem;
 	}
 
 	.talk-composer {
@@ -4523,7 +4604,19 @@
 	@keyframes talk-panel-in {
 		from {
 			opacity: 0;
-			transform: translateY(14px) scale(0.985);
+			transform: translate3d(0, 14px, 0) scale(0.985);
+		}
+
+		to {
+			opacity: 1;
+			transform: translate3d(0, 0, 0) scale(1);
+		}
+	}
+
+	@keyframes talk-trigger-sheen {
+		45%,
+		100% {
+			transform: translateX(120%);
 		}
 	}
 
@@ -4536,7 +4629,12 @@
 	@keyframes message-in {
 		from {
 			opacity: 0;
-			transform: translateY(8px);
+			transform: translate3d(0, 10px, 0) scale(0.985);
+		}
+
+		to {
+			opacity: 1;
+			transform: translate3d(0, 0, 0) scale(1);
 		}
 	}
 
