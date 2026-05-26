@@ -1680,11 +1680,11 @@
 
 				<button
 					type="button"
-					class="primary start-button"
+					class="primary start-button create-room-button"
 					disabled={roomLoading}
 					onclick={createRoom}
 				>
-					{roomLoading ? 'Connecting...' : 'Create room'}
+					<span>{roomLoading ? 'Connecting...' : 'Create room'}</span>
 				</button>
 			</section>
 
@@ -4106,9 +4106,110 @@
 		color: #f8f2e4;
 	}
 
+	.segmented button {
+		position: relative;
+		overflow: hidden;
+		border: 1px solid rgba(248, 242, 228, 0.06);
+		transition:
+			transform 130ms ease,
+			border-color 130ms ease,
+			background 130ms ease,
+			box-shadow 130ms ease,
+			color 130ms ease;
+	}
+
+	.segmented button::after {
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(circle at center, rgba(229, 201, 118, 0.28), transparent 58%);
+		content: '';
+		opacity: 0;
+		pointer-events: none;
+		transform: scale(0.78);
+		transition:
+			opacity 160ms ease,
+			transform 160ms ease;
+	}
+
+	.segmented button:active:not(:disabled) {
+		transform: translateY(1px) scale(0.985);
+	}
+
+	.segmented button:active:not(:disabled)::after {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.segmented button.chosen,
+	.auth-tabs button.chosen {
+		border-color: rgba(229, 201, 118, 0.66);
+		background:
+			linear-gradient(135deg, rgba(229, 201, 118, 0.96), rgba(191, 136, 56, 0.92)), #e5c05f;
+		color: #171611;
+		box-shadow:
+			0 0 0 2px rgba(229, 201, 118, 0.1),
+			0 12px 24px rgba(0, 0, 0, 0.16),
+			inset 0 1px 0 rgba(255, 255, 255, 0.2);
+		transform: translateY(-1px);
+	}
+
 	.start-button {
 		width: 100%;
 		min-height: 48px;
+	}
+
+	.create-room-button {
+		position: relative;
+		overflow: hidden;
+		isolation: isolate;
+		border: 1px solid rgba(255, 232, 154, 0.36);
+		background:
+			linear-gradient(110deg, #e5c05f 0%, #f7d97a 38%, #c8923f 72%, #e5c05f 100%), #e5c05f;
+		background-size: 220% 100%;
+		box-shadow:
+			0 14px 28px rgba(0, 0, 0, 0.18),
+			0 0 0 2px rgba(229, 201, 118, 0.1);
+		animation: create-button-glow 3.8s ease-in-out infinite;
+	}
+
+	.create-room-button::before,
+	.create-room-button::after {
+		position: absolute;
+		inset: 0;
+		content: '';
+		pointer-events: none;
+	}
+
+	.create-room-button::before {
+		z-index: 0;
+		background:
+			radial-gradient(circle at 18% 50%, rgba(24, 21, 15, 0.22) 0 8px, transparent 9px),
+			radial-gradient(circle at 42% 50%, rgba(196, 36, 51, 0.2) 0 7px, transparent 8px),
+			radial-gradient(circle at 68% 50%, rgba(24, 21, 15, 0.18) 0 8px, transparent 9px);
+		opacity: 0.42;
+		transform: translateX(-18%);
+		animation: create-suit-flow 5.2s linear infinite;
+	}
+
+	.create-room-button::after {
+		z-index: 2;
+		background: linear-gradient(
+			115deg,
+			transparent 18%,
+			rgba(255, 255, 255, 0.42),
+			transparent 42%
+		);
+		transform: translateX(-120%);
+		animation: create-button-sheen 2.6s ease-in-out infinite;
+	}
+
+	.create-room-button > span {
+		position: relative;
+		z-index: 1;
+	}
+
+	.create-room-button:active:not(:disabled) {
+		transform: translateY(1px) scale(0.992);
 	}
 
 	.form-error {
@@ -4765,6 +4866,36 @@
 	@keyframes soft-sync {
 		to {
 			filter: saturate(1.08);
+		}
+	}
+
+	@keyframes create-button-glow {
+		0%,
+		100% {
+			background-position: 0% 50%;
+			box-shadow:
+				0 14px 28px rgba(0, 0, 0, 0.18),
+				0 0 0 2px rgba(229, 201, 118, 0.1);
+		}
+
+		50% {
+			background-position: 100% 50%;
+			box-shadow:
+				0 16px 30px rgba(0, 0, 0, 0.2),
+				0 0 0 3px rgba(229, 201, 118, 0.16);
+		}
+	}
+
+	@keyframes create-suit-flow {
+		to {
+			transform: translateX(18%);
+		}
+	}
+
+	@keyframes create-button-sheen {
+		45%,
+		100% {
+			transform: translateX(120%);
 		}
 	}
 
